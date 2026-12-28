@@ -182,8 +182,9 @@ function posterHands(now) {
 // ---- the camera ----
 let attempt = 0; // counts presses, so that a start which was called off meanwhile knows to stop
 async function turnOn() {
-  const button = $('start'), mine = ++attempt;
-  if (button.getAttribute('aria-busy') === 'true') return;
+  const button = $('start');
+  if (button.getAttribute('aria-busy') === 'true') return; // a double click is one press
+  const mine = ++attempt;
   button.setAttribute('aria-busy', 'true');
   say('Allow the camera when you are asked.');
   // claude.ai reloads the page once after the viewer allows the camera, and they have to press again.
@@ -206,9 +207,9 @@ async function turnOn() {
     // While that reload is on its way the refusal is not real: do not flash an error.
     if (error.name === 'NotAllowedError' && window !== parent) await new Promise((done) => setTimeout(done, 1500));
     button.removeAttribute('aria-busy');
-    if (mine !== attempt) return;
-    if (scene === 'camera') turnOff(TROUBLE.Tracker);
-    else say(TROUBLE[error.name] || TROUBLE.Unknown, true);
+    if (mine !== attempt) return; // it was turned off meanwhile, or onStatus has told what went wrong
+    letGoOfCamera();
+    say(TROUBLE[error.name] || TROUBLE.Unknown, true);
   }
 }
 
@@ -217,16 +218,19 @@ const TROUBLE = {
   NotFoundError: 'No camera found. Plug one in and press again, or drag the hands to play.',
   NotReadableError: 'Another app is using the camera. Close it and press again.',
   NotSupportedError: 'This browser can’t share a camera with this page. Try Chrome, Edge or Safari, or drag the hands to play.',
-  Tracker: 'The hand tracking didn’t load. Check your connection and press again.',
   Unknown: 'The camera didn’t start. Press again, or drag the hands to play.',
 };
+
+function letGoOfCamera() {
+  video.srcObject?.getTracks().forEach((track) => track.stop());
+  video.srcObject = null;
+}
 
 function turnOff(why) {
   if (scene !== 'camera') return;
   attempt++;
   tracker.stop();
-  video.srcObject?.getTracks().forEach((track) => track.stop());
-  video.srcObject = null;
+  letGoOfCamera();
   enter('poster');
   say(why || QUIET, !!why);
 }
@@ -268,7 +272,7 @@ function enter(next) {
 let loading = 0;
 function onStatus(status) {
   if (status.state === 'loading') loading = status.total ? status.done / status.total : 0;
-  if (status.state === 'failed') turnOff(TROUBLE.Tracker); // it can also give up in the middle of playing
+  if (status.state === 'failed') turnOff(status.message); // it can also give up in the middle of playing
 }
 
 let synced = false;
