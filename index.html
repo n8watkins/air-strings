@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Air strings</title>
+<meta name="claude:search" content="A musical instrument played in the air with a webcam. Pinch thumb and finger on both hands and pull: a glowing string stretches between them, and the wider the pull, the higher the note. Switch between guitars, bass, harp, violin, kalimba, choir and synth, play chords, or leave strings hanging and strum them like an air guitar or air harp. Styled like a 1960s guitar advert in flat car-paint colours. Also playable with mouse or touch.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Pinch the air with both hands and pull out a string you can play.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23E8A33D'/%3E%3Cpath d='M9 23 23 9' stroke='%23FFF8EA' stroke-width='3'/%3E%3Cg fill='none' stroke='%232B1505' stroke-width='3'%3E%3Ccircle cx='8' cy='24' r='3.5'/%3E%3Ccircle cx='24' cy='8' r='3.5'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preload" href="fonts/jost.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/yesteryear.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-scene="poster">
+
+<canvas id="camera" aria-hidden="true"></canvas>
+
+<header class="band">
+  <span class="logo" aria-hidden="true">Air strings</span>
+  <!-- main.js fills this with one choice per instrument -->
+  <div id="instruments" role="radiogroup" aria-label="Instrument"></div>
+</header>
+
+<main id="poster">
+  <h1>Air strings</h1>
+  <div class="invite">
+    <p>Pinch the air with both hands and pull out a string. The wider you pull, the higher it plays.</p>
+    <button id="start" type="button">Turn on the camera</button>
+    <p id="notice" role="status">Your video never leaves this device. No camera? Drag the hands to play.</p>
+  </div>
+</main>
+
+<canvas id="ink" aria-hidden="true"></canvas>
+
+<!-- The poster's two hands: dragged with mouse or touch, moved with the arrow keys -->
+<button class="grip" id="gripA" type="button" aria-label="Left hand. Use the arrow keys to pull the string."></button>
+<button class="grip" id="gripB" type="button" aria-label="Right hand. Use the arrow keys to pull the string."></button>
+
+<footer>
+<p id="hint" role="status" hidden></p>
+<form class="band" id="controls" aria-label="Settings">
+  <label>Key <select id="key"></select></label>
+  <label>Scale <select id="scale"></select></label>
+  <fieldset class="pair">
+    <legend class="sr">Strings</legend>
+    <label data-air><input type="radio" name="lines" value="one" checked><span>One string</span></label>
+    <label data-air><input type="radio" name="lines" value="chords"><span>Chords</span></label>
+  </fieldset>
+  <label class="tick live" data-air><input type="checkbox" id="keep"><span>Keep strings</span></label>
+  <button class="live plain" id="clear" type="button" data-air disabled>Clear</button>
+  <span class="gap"></span>
+  <label class="volume">Volume <input type="range" id="volume" min="0" max="100" value="80"></label>
+  <button class="live plain" id="full" type="button">Full screen</button>
+  <button class="live plain" id="stop" type="button">Turn off camera</button>
+  <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
+</form>
+</footer>
+
+<video id="video" playsinline muted aria-hidden="true"></video>
+<noscript><p class="noscript">Air strings needs JavaScript to hear and see you play.</p></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
