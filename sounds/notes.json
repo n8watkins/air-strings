@@ -31,12 +31,19 @@
     {"midi": 80, "at": 57.738912, "length": 4.5, "cents": -0.8, "loop": null},
     {"midi": 82, "at": 62.541905, "length": 4.5, "cents": 0.1, "loop": null},
     {"midi": 85, "at": 67.344898, "length": 4.337, "cents": 1.4, "loop": null} ] },
-  "bass": { "file": "bass.mp3", "gain": 0.88, "seconds": 22.365, "notes": [
+  "bass": { "file": "bass.mp3", "gain": 0.88, "seconds": 51.936, "notes": [
     {"midi": 28, "at": 0.102993, "length": 4.5, "cents": 0.0, "loop": null},
     {"midi": 31, "at": 4.905986, "length": 4.5, "cents": 8.9, "loop": null},
-    {"midi": 33, "at": 9.70898, "length": 3.45, "cents": 2.0, "loop": null},
-    {"midi": 36, "at": 13.461973, "length": 3.0, "cents": -0.7, "loop": null},
-    {"midi": 39, "at": 16.764966, "length": 5.3, "cents": -3.9, "loop": null} ] },
+    {"midi": 33, "at": 9.70898, "length": 4.5, "cents": 2.0, "loop": null},
+    {"midi": 36, "at": 14.511995, "length": 4.5, "cents": -0.7, "loop": null},
+    {"midi": 39, "at": 19.315011, "length": 5.3, "cents": -3.9, "loop": null},
+    {"midi": 43, "at": 24.918005, "length": 4.5, "cents": -0.2, "loop": null},
+    {"midi": 47, "at": 29.720998, "length": 4.3, "cents": -0.3, "loop": null},
+    {"midi": 51, "at": 34.323991, "length": 4.0, "cents": -0.2, "loop": null},
+    {"midi": 55, "at": 38.626984, "length": 3.6, "cents": -0.4, "loop": null},
+    {"midi": 59, "at": 42.529977, "length": 3.2, "cents": 0.3, "loop": null},
+    {"midi": 63, "at": 46.032971, "length": 2.8, "cents": 0.6, "loop": null},
+    {"midi": 67, "at": 49.135964, "length": 2.5, "cents": 0.8, "loop": null} ] },
   "harp": { "file": "harp.mp3", "gain": 1.0, "seconds": 55.205, "notes": [
     {"midi": 48, "at": 0.102993, "length": 4.5, "cents": -2.4, "loop": null},
     {"midi": 52, "at": 4.905986, "length": 4.5, "cents": -3.3, "loop": null},

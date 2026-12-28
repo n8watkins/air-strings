@@ -8,22 +8,24 @@ const MOST_KEPT = 16;
 const FADE = 600; // ms an ended string stays in `fading`
 
 const REACH = 0.9; // palms: a pinch this near a free end takes hold of it
-const FOUND = 2; // palms: the same for a hand the camera lost while it was holding, and that comes back still pinching
-const MISSED = 3000; // ms such a hand may be gone,
-const SETTLE = 200; // and ms it has to show that it is pinching
-const LET_GO = 250; // ms between two hands opening that still make one gesture
+const CLEAR = 0.6; // of hand.gap: fingers seen this far apart twice have let go,
+const UNSURE = 130; // others once they have been open for this many ms: a shaky picture can show a pinch open that is not
+const HANG = 800; // ms a string stays when the camera has lost every hand on it. A held note fades away in that time
+const SETTLE = 200; // ms until a hand that turns up has shown whether it is pinching
+const LET_GO = 300; // ms that letting go may take: fingers that part and then open, a second hand that follows the first
 const ARM = 150; // ms before a hand that just let go can pluck,
 const LEAVE = 500; // or if nobody holds the string any more: hands sink away from what they put in the air, often right through it,
 const AWAY = 1.1; // or palms it has to move from that end
 
-const PARTED = 0.6; // of hand.gap: fingers this far apart are most likely letting go,
-const DOUBT = 350; // though it can take this many ms until that is certain,
-const CALM = 2.5; // and only a hand slower than this counts, in palms per second: fast ones are blurred
-
-const FLOAT = 0.05; // palms: arms that hold still float this much.
-const REST = 150; // ms of no more than that, and the string is at rest: its note stays
-const STIR = 0.15; // palms: until its length changes by this much,
-const JOG = 0.3; // or by this much, if a hand just closed or opened: that always jogs the other one
+// Arms float. Nobody holds a string to the millimetre, and that must not change its note: only a pull does. A float soon turns
+// round and a pull goes on, so what counts is where the string will be in a moment, at the pace it has.
+const MOMENT = 100; // ms over which its pace is taken,
+const AHEAD = 2; // and how many of them we look ahead
+const STIR = 0.22; // palms from the middle of where it floated: a string about to be this far from there is being pulled,
+const STILL = 0.03; // until it is about to stay within this many palms of where it is
+const WIDE = 0.24; // palms: no rung is narrower than this. Arms float as far as that, so on a small screen the ladder ends early
+const RECENT = 30; // pictures that tell how much the camera makes a hand tremble,
+const SHAKES = 2; // and how many times that much never counts as a move
 
 const SLIP = 0.014; // of the stage height: how far a line is pushed before it slips off the finger
 const AGAIN = 60; // ms before the same finger can sound the same line again: nobody picks faster, only a glitch does
@@ -37,13 +39,14 @@ const LATE = 100; // ms at most between a swipe and its last line
 
 const FIRST = 0.6, LAST = 0.3, SLIDING = 0.45; // velocities: a new string, a snapping one, the fresh plucks along a slide
 
-const HELD = { a: 'heldA', b: 'heldB' };
+const HELD = { a: 'heldA', b: 'heldB' }, OTHER = { a: 'heldB', b: 'heldA' };
 const inHand = (str) => str.heldA !== null || str.heldB !== null;
 const inBothHands = (str) => str.heldA !== null && str.heldB !== null;
 
 const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
 const apart = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const copy = (p) => ({ x: p.x, y: p.y });
+const middle = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
 /** Moves a value towards a goal; after `time` ms it has gone two thirds of the way. */
 const ease = (value, goal, dt, time) => value + (goal - value) * (1 - Math.exp(-dt / time));
 
@@ -71,13 +74,17 @@ function slidePitch(ladder, width) {
 
 /** What we remember of a hand from one frame to the next. */
 const newHand = (now) => ({
-  met: now, // when it was first seen
-  pinching: false,
-  used: false, // this pinch took hold of something or pressed a button, so it cannot make a string
+  since: now, // when it turned up, -Infinity once it was taken for a hand that the camera had lost
+  lost: 0, // for how many ms the camera has not seen it
+  pinching: false, begins: false, // whether it is pinching, and whether that began in this frame
+  used: false, // this pinch took hold of something, so it cannot make a string
   hold: null, // {str, end}
-  parting: null, // when the fingers that hold a resting string began to part, null while they are together
+  opened: null, // when it was first seen open while it still holds something
+  parted: null, // when its fingers came apart, null while they are together
   wait: null, // {str, from, until}: it just let go of an end, and its opening fingers must not pluck
   tip: null, pinch: null, at: now, // where the camera last saw it, and when
+  pace: { x: 0, y: 0 }, // px per ms
+  bends: Array(RECENT).fill(0), // px: how far off an even move each of the last pictures was. The middle one is mostly the camera's doing
   by: '', // what it plucks with: 'tip' or 'pinch'
   touches: new WeakMap(), // string -> which side of each of its lines the finger is on, and when it last sounded it
   due: 0, // when the last line of its swipe sounds
@@ -103,35 +110,37 @@ export function createStrings() {
   /** One frame of hands in, what there is to hear out. */
   function update({ hands: tracked, now, stage, opts }) {
     const seen = stage.w > 0 && stage.h > 0 ? tracked : []; // a page that is hidden has no size, and no place for hands
-    const frame = { now, dt: clamp(now - last, 1, 250), stage, opts, events: [] };
+    const here = new Map(seen.map((hand) => [hand.id, hand]));
+    const frame = { now, dt: clamp(now - last, 1, 250), stage, opts, seen, here, events: [] };
     clock = last = now;
     for (const str of strings()) for (const line of str.lines) line.dent = null;
 
-    const here = new Map(seen.map((hand) => [hand.id, hand]));
     for (const [id, memo] of hands) {
       const hand = here.get(id);
-      if (memo.hold && !(hand?.pinching && !hand.busy)) letGo(memo, frame, !hand);
-      if (!hand) hands.delete(id);
+      memo.lost = hand && !hand.coasting ? 0 : memo.lost + frame.dt;
+      if (memo.hold && hasLetGo(hand, memo, frame)) letGo(memo, frame);
+      if (!hand && !memo.hold) hands.delete(id);
     }
 
-    const began = [];
     for (const hand of seen) {
       if (!hands.has(hand.id)) hands.set(hand.id, newHand(now));
       const memo = hands.get(hand.id);
-      if (!hand.pinching) memo.used = false;
-      else if (hand.busy) memo.used = true;
-      else if (!memo.pinching) began.push(hand);
+      memo.begins = hand.pinching && !memo.pinching;
       memo.pinching = hand.pinching;
+      if (hand.gap < CLEAR) memo.parted = null;
+      else memo.parted ??= now;
+      if (!hand.pinching) memo.used = memo.hold !== null;
     }
-    grab(began, frame);
+    grab(frame);
+    for (const hand of seen) comeBack(hand, frame);
     if (!self.live) {
-      const free = seen.filter((hand) => hand.pinching && !hand.coasting && !hands.get(hand.id).used);
-      if (free.length > 1) make(free[0], free[1], frame);
+      const [one, two] = seen.filter((hand) => hand.pinching && !hand.coasting && !hands.get(hand.id).used);
+      if (two) make(one, two, frame);
     }
 
     for (const hand of seen) {
       const memo = hands.get(hand.id), { hold } = memo;
-      if (hold && !parts(hand, memo, frame)) hold.str[hold.end] = copy(hand.pinch);
+      if (hold && !parts(hand, memo, now)) hold.str[hold.end] = copy(hand.pinch);
     }
     for (const str of strings()) {
       const { own } = str;
@@ -144,9 +153,9 @@ export function createStrings() {
 
     for (const hand of seen) {
       const memo = hands.get(hand.id);
-      if (memo.hold || hand.busy) memo.touches = new WeakMap();
+      if (memo.hold) memo.touches = new WeakMap();
       else swipe(hand, memo, frame);
-      if (!hand.coasting) Object.assign(memo, { tip: copy(hand.tip), pinch: copy(hand.pinch), at: now });
+      if (!hand.coasting) watch(hand, memo, frame);
     }
     for (const str of strings()) str.own.was = str.own.axis;
     dropFaded();
@@ -158,59 +167,92 @@ export function createStrings() {
   function take(hand, str, end) {
     const memo = hands.get(hand.id);
     memo.hold = { str, end };
-    memo.parting = -Infinity; // these fingers may still be closing
+    memo.opened = null;
+    memo.parted = -Infinity; // these fingers may still be closing
     memo.used = true; // until it opens, this pinch cannot make a string as well
     str[HELD[end]] = hand.id;
     str[end] = copy(hand.pinch);
   }
 
-  /** Every pinch that just began takes the nearest free end within reach, if there is one. */
-  function grab(began, { now, stage }) {
-    const options = [];
-    for (const hand of began) {
-      const palm = palmOf(hand, stage), isNew = now - hands.get(hand.id).met < SETTLE;
-      for (const str of strings()) {
-        for (const end of ['a', 'b']) {
-          const wasLost = isNew && now - str.own.lost[end] < MISSED;
-          const distance = apart(hand.pinch, str[end]);
-          if (distance <= (wasLost ? FOUND : REACH) * palm) options.push({ hand, str, end, distance });
-        }
+  const ends = () => strings().flatMap((str) => ['a', 'b'].map((end) => ({ str, end, holder: str[HELD[end]] })));
+
+  /** Whether a hand turned up after the camera lost the one that has hold of an end. Then it is that hand, under a new name. */
+  const isBack = (memo, holder, { here }) => holder !== null && !here.has(holder) && hands.get(holder).at < memo.since;
+
+  /** A pinch that has just begun takes the nearest free end within reach. A hand that is back takes its own, wherever it is now. */
+  function grab(frame) {
+    const { seen, here, stage } = frame, options = [];
+    for (const hand of seen) {
+      const memo = hands.get(hand.id);
+      if (!hand.pinching || memo.used) continue;
+      for (const { str, end, holder } of ends()) {
+        const back = isBack(memo, holder, frame), distance = apart(hand.pinch, str[end]);
+        if (back || (memo.begins && distance <= REACH * palmOf(hand, stage))) options.push({ hand, str, end, back, distance });
       }
     }
-    for (const { hand, str, end } of options.sort((p, q) => p.distance - q.distance)) {
-      if (hands.get(hand.id).hold || str[HELD[end]] !== null) continue;
+    for (const { hand, str, end, back } of options.sort((p, q) => q.back - p.back || p.distance - q.distance)) {
+      const memo = hands.get(hand.id), holder = str[HELD[end]];
+      if (memo.hold || here.has(holder)) continue;
+      hands.delete(holder); // the camera lost it: nobody else can be there now
+      const before = apart(str.a, str.b);
       take(hand, str, end);
       str.own.palm = palmOf(hand, stage);
       str.own.opened = null;
-      settle(str);
+      if (back) {
+        memo.since = -Infinity;
+        str.own.trail += apart(str.a, str.b) - before; // it did not get there in one frame
+      } else settle(str);
     }
+  }
+
+  /** A hand that is back but stays open has let go while nobody saw it. */
+  function comeBack(hand, frame) {
+    const memo = hands.get(hand.id);
+    if (hand.pinching || hand.gap < CLEAR || frame.now - memo.since < SETTLE) return;
+    const mine = ends().filter(({ holder }) => isBack(memo, holder, frame));
+    if (!mine.length) return;
+    const { holder } = mine.reduce((p, q) => (apart(hand.pinch, q.str[q.end]) < apart(hand.pinch, p.str[p.end]) ? q : p));
+    letGo(hands.get(holder), frame);
+    memo.since = -Infinity;
+  }
+
+  /** Whether a hand on a string has let go for certain. One that the camera lost has not, as long as the other one holds on. */
+  function hasLetGo(hand, memo, { now, here }) {
+    const { str, end } = memo.hold;
+    if (!hand) return memo.lost > HANG && !here.has(str[OTHER[end]]);
+    if (hand.pinching) memo.opened = null;
+    else memo.opened ??= now;
+    return memo.opened !== null && (now - memo.opened >= UNSURE || (now > memo.opened && hand.gap >= CLEAR));
   }
 
   /**
-   * Whether a hand seems to be letting go. By the time that is certain it is often on its way elsewhere, and the end must
-   * stay where the pinch was. So the end of a string at rest waits for a moment as soon as the fingers part.
+   * Whether a hand on a string is letting go, or may be. By the time that is certain it is often on its way elsewhere, but the
+   * end has to stay where it was let go. So the end of a string at rest waits from the moment the fingers part. If the hand gets
+   * out of reach, it was a pull, too quick for the camera to see the fingers well.
    */
-  function parts(hand, memo, { now, dt }) {
-    const { own } = memo.hold.str;
-    if (hand.gap < PARTED) memo.parting = null;
-    else if (memo.parting === null) {
-      const speed = apart(hand.pinch, memo.pinch ?? hand.pinch) / Math.max(dt, now - memo.at) * 1000 / own.palm;
-      memo.parting = speed < CALM && now - own.rest.since > REST ? now : -Infinity;
-    }
-    return memo.parting !== null && now - memo.parting < DOUBT;
-  }
+  const parts = (hand, { hold: { str, end }, parted }, now) => !hand.pinching
+    || (parted !== null && now - parted < LET_GO && !str.own.pulled && apart(hand.pinch, str[end]) < REACH * str.own.palm);
 
   /** The end stays where the pinch last was, not where the opening fingers go. */
-  function letGo(memo, { now }, lost) {
+  function letGo(memo, { now }) {
     const { str, end } = memo.hold, { own } = str;
     memo.hold = null;
     memo.wait = { str, from: copy(str[end]), until: now + ARM };
     str[HELD[end]] = null;
-    own.lost[end] = lost ? now : -Infinity;
     if (!inHand(str)) return;
     settle(str);
     // The other hand may be on its way to letting go as well: remember the string as it was.
     own.opened = { a: copy(str.a), b: copy(str.b), now, step: str.step };
+  }
+
+  /** Takes down where the camera sees a hand. What is left of its move once an even one is taken out is mostly the camera's. */
+  function watch(hand, memo, { now, dt }) {
+    if (memo.pinch) {
+      const time = Math.max(dt, now - memo.at), pace = { x: (hand.pinch.x - memo.pinch.x) / time, y: (hand.pinch.y - memo.pinch.y) / time };
+      memo.bends = [...memo.bends.slice(1), apart(pace, memo.pace) * time / 2];
+      memo.pace = pace;
+    }
+    Object.assign(memo, { tip: copy(hand.tip), pinch: copy(hand.pinch), at: now });
   }
 
   function make(one, two, frame) {
@@ -225,12 +267,15 @@ export function createStrings() {
       instrument: '', lines: [], label: '', range: { min, max }, count: 0, step: 0, width: 0, tonic: [],
       own: { // for this file only
         setup: null, // the instrument, ladder and scale it plays: a kept string holds on to these
+        ladder: [], // as much of that ladder as there is room for
         palm: palmOf({ size: palm < Infinity ? palm : 0 }, stage), // of the hands that took hold of it last
         axis: null, was: null, // its axes now, and at the last update
         raw: 0, speed: 0, // width before clamping, and how fast it changes, in full pulls per second
-        rest: null, // {length, since, slack}: the length it has kept to since then, and how far it may stray from it
+        pulled: false, // or at rest, with the note it has
+        shake: 0, // px that the camera alone makes it longer or shorter
+        trail: 0, going: 0, // the length it had a moment ago, and how much longer it will be in a moment
+        mean: 0, calm: 0, // the middle of the lengths it had since it came to rest, and for how many ms that has been
         opened: null, // the string as it was when the first of its two hands opened
-        lost: { a: -Infinity, b: -Infinity }, // when the camera lost the hand at that end
         inPlay: true,
         glides: false, // whether its pitch follows the width without steps
         heard: null, // the rung (or, sliding, the pitch) that was last sounded, null if it has yet to be
@@ -301,15 +346,16 @@ export function createStrings() {
 
   /** Gives a string its instrument and its ladder, and finds its place on that ladder. The string itself does not move. */
   function setUp(str, { instrument, ladder, key, scale, chords }) {
-    const { own } = str;
+    const { own, range } = str;
     const before = [str.instrument, ...str.lines.map((line) => line.midi)].join(), wasHeard = own.heard === note(str);
     own.setup = { instrument, ladder, key, scale, chords: !!chords };
+    own.ladder = ladder.slice(0, Math.max(5, Math.floor((range.max - range.min) / (WIDE * own.palm))));
     own.opened = null; // a rung on the old ladder means nothing on this one
     // A plucked chord cannot be bent as one, so on a scale without steps it climbs by semitones.
     own.glides = SCALES[scale].steps === null && (instrument.kind === 'held' || !chords);
     str.instrument = instrument.id;
-    str.count = ladder.length;
-    str.tonic = ladder.flatMap((midi, i) => ((midi - ladder[0]) % 12 === 0 ? [i] : []));
+    str.count = own.ladder.length;
+    str.tonic = own.ladder.flatMap((midi, i) => ((midi - ladder[0]) % 12 === 0 ? [i] : []));
     voice(str, rung(str.width, str.count));
     const after = [str.instrument, ...str.lines.map((line) => line.midi)].join();
     own.heard = wasHeard && before === after ? note(str) : null; // null: let the player hear what it has become
@@ -317,7 +363,7 @@ export function createStrings() {
 
   /** Puts the string on a rung: its label, and the note of every line. */
   function voice(str, step) {
-    const { own } = str, { ladder, key, scale, chords, instrument } = own.setup;
+    const { own } = str, { ladder } = own, { key, scale, chords, instrument } = own.setup;
     const root = ladder[step], off = own.glides ? slidePitch(ladder, str.width) - root : 0;
     const { name, notes } = chords ? chord(root, { key, scale, shape: instrument.shape }) : { name: noteName(root, { key, scale }), notes: [root] };
     if (str.lines.length !== notes.length) {
@@ -342,10 +388,15 @@ export function createStrings() {
     const before = own.raw;
     measure(str);
     own.speed = ease(own.speed, Math.abs(own.raw - before) / dt * 1000, dt, 40);
-    if (own.glides || stirs(str, frame.now)) voice(str, rung(str.width, str.count, str.step));
+    // When one hand has just opened, the other one may be about to. Until then the string waits, and then goes by where it is.
+    if (own.opened && frame.now - own.opened.now < LET_GO) own.trail = own.axis.length;
+    else {
+      pull(str, frame);
+      if (own.glides || own.pulled) voice(str, place(str));
+    }
 
-    const plucked = own.setup.instrument.kind === 'plucked';
-    if (!plucked && inBothHands(str) && !opts.resting) hold(str, frame);
+    const plucked = own.setup.instrument.kind === 'plucked', breath = plucked ? 0 : breathOf(str, opts);
+    if (breath > 0) hold(str, breath, frame);
     else {
       hush(str, events);
       if (plucked || str.kept) sound(str, frame); // retuning one end of a kept violin string should be heard, too
@@ -355,24 +406,37 @@ export function createStrings() {
 
   /** Lays a string to rest at its present length. */
   function settle(str) {
-    str.own.rest = { length: apart(str.a, str.b), since: -Infinity, slack: JOG * str.own.palm };
+    const length = apart(str.a, str.b);
+    Object.assign(str.own, { pulled: false, trail: length, going: 0, mean: length, calm: 0 });
   }
 
-  /** Whether a string is being pulled. No hand is ever quite still, and that must not change the note. */
-  function stirs({ own, range, count }, now) {
-    const { axis: { length }, rest } = own;
-    const unit = Math.min(own.palm, 2 * (range.max - range.min) / count); // close to the camera rungs are narrow, for a palm
-    const slack = now - rest.since > REST ? rest.slack : FLOAT * unit;
-    if (Math.abs(length - rest.length) > slack) own.rest = { length, since: now, slack: STIR * unit };
-    return now - own.rest.since <= REST;
+  /** Tells a string that is being pulled from one that merely floats with the arms that hold it. */
+  function pull(str, { dt }) {
+    const { own } = str, { length } = own.axis;
+    own.shake = SHAKES * Math.hypot(...[str.heldA, str.heldB].map((id) => middle(hands.get(id)?.bends ?? [0])));
+    own.trail = ease(own.trail, length, dt, MOMENT);
+    const come = length - own.trail; // in the last moment
+    own.going = AHEAD * Math.sign(come) * Math.max(0, Math.abs(come) - own.shake);
+    own.pulled = own.pulled ? Math.abs(own.going) > STILL * own.palm : Math.abs(length + own.going - own.mean) > STIR * own.palm + own.shake;
+    own.calm = own.pulled ? 0 : own.calm + dt;
+    own.mean = own.pulled ? length : own.mean + (length - own.mean) * dt / own.calm;
+  }
+
+  /** The rung a string that is being pulled has come to. */
+  const place = ({ own, range, count, step, width }) => rung(width, count, step, width + own.going / (range.max - range.min));
+
+  /** What there is of a held note, 0..1: all of it while both ends are held, and less and less once the camera has lost a hand. */
+  function breathOf(str, { resting }) {
+    if (!inBothHands(str) || resting) return 0;
+    return clamp(1 - (Math.max(hands.get(str.heldA).lost, hands.get(str.heldB).lost) / HANG) ** 2);
   }
 
   /** A held instrument sounds for as long as both ends are held, a little louder while they move. */
-  function hold(str, { dt, stage, events }) {
+  function hold(str, breath, { dt, stage, events }) {
     const { own } = str;
     const moved = (apart(own.axis.a, own.was.a) + apart(own.axis.b, own.was.b)) / 2;
     const goal = 0.75 + 0.25 * clamp(moved / dt * 1000 / own.palm / 6);
-    own.level = own.sounding ? ease(own.level, goal, dt, goal > own.level ? 80 : 250) : 0.75;
+    own.level = Math.min(breath, own.sounding ? ease(own.level, goal, dt, goal > own.level ? 80 : 250) : 0.75);
     own.sounding = true;
     own.heard = note(str);
     events.push({ type: 'hold', string: str, notes: str.lines.map((line) => line.midi), level: own.level, width: str.width, pan: panAt(str, 0.5, stage), instrument: str.instrument });
@@ -403,7 +467,7 @@ export function createStrings() {
     if (!count) return;
     const gap = Math.min(dt, LATE) / count, start = busyFor(str, now);
     for (let i = 0; i < count; i++) {
-      const midi = own.setup.ladder[str.step - Math.sign(steps) * (count - 1 - i)];
+      const midi = own.ladder[str.step - Math.sign(steps) * (count - 1 - i)];
       strike(str, 0, { midi, velocity, delay: start + i * gap }, frame);
     }
     own.heard = str.step;
@@ -527,6 +591,7 @@ export function createStrings() {
       settle(str);
       const k = before > 1 ? own.axis.length / before : kx;
       str.range = { min: range.min * k, max: range.max * k };
+      own.palm *= k;
     }
     // The strings moved, the fingers did not: that is not a stroke.
     for (const memo of hands.values()) Object.assign(memo, { tip: null, pinch: null, touches: new WeakMap() });

@@ -22,7 +22,7 @@ test('the eight instruments, in the order of the buttons', () => {
 test('every recording is there, and close to every note it has to play', () => {
   for (const { id, low, shape } of INSTRUMENTS.filter((i) => i.id in book)) {
     assert.ok(existsSync(new URL(book[id].file, SOUNDS)), book[id].file);
-    const reach = id === 'bass' ? 30 : id === 'kalimba' ? 15 : 7; // semitones: those two have few notes, and stand being stretched
+    const reach = id === 'kalimba' ? 15 : 7; // semitones: it has few notes, and stands being stretched
     for (let key = 0; key < 12; key++) for (const scale of Object.keys(SCALES)) {
       const single = ladder({ key, scale, low }), strummed = ladder({ key, scale, low, chords: true }).flatMap((midi) => chord(midi, { key, scale, shape }).notes);
       for (const midi of [...single, ...strummed]) assert.ok(Math.abs(nearest(book[id].notes, midi).midi - midi) <= reach, `${id} ${midi}`);
@@ -197,6 +197,83 @@ test('the mouth opens from oo through oh to ah', () => {
   }
 });
 
+// ---- what is asked of the browser ----
+
+/**
+ * Just enough of the Web Audio API to see which sources the engine starts and stops, and when. Nothing sounds. Its clock moves
+ * on by `tick` with every node that is built, as the real one does while a slow page is busy.
+ */
+function pretend(t, tick = 0) {
+  const ctx = { currentTime: 1, sampleRate: RATE, destination: {} }, sources = [];
+  class Param {
+    constructor(value) { this.value = value; }
+  }
+  for (const name of ['setValueAtTime', 'linearRampToValueAtTime', 'setTargetAtTime', 'cancelScheduledValues']) {
+    Param.prototype[name] = (...numbers) => assert.ok(numbers.every(Number.isFinite), `${name}(${numbers})`);
+  }
+  class Node {
+    constructor(_, options = {}) {
+      Object.assign(this, options);
+      for (const name of ['gain', 'pan', 'frequency', 'detune', 'Q', 'playbackRate', 'offset']) this[name] = new Param(options[name]);
+      ctx.currentTime += tick;
+    }
+    connect(to) { return to; }
+    disconnect() {}
+  }
+  class Source extends Node {
+    start(at, offset, length) { sources.push(Object.assign(this, { at, late: ctx.currentTime - at, end: length ? at + length / this.playbackRate.value : Infinity })); }
+    stop(at) { this.end = at; }
+  }
+  class Buffer {
+    constructor({ length }) { this.samples = new Float32Array(length); }
+    getChannelData() { return this.samples; }
+    copyToChannel() {}
+  }
+  const made = { AudioBuffer: Buffer, PeriodicWave: Node, OfflineAudioContext: class { decodeAudioData = () => new Buffer({ length: 80 * RATE }); } };
+  for (const name of ['Gain', 'StereoPanner', 'BiquadFilter', 'Convolver', 'Delay', 'ChannelMerger', 'ChannelSplitter', 'DynamicsCompressor', 'WaveShaper', 'Analyser']) made[`${name}Node`] = Node;
+  for (const name of ['Oscillator', 'AudioBufferSource', 'ConstantSource']) made[`${name}Node`] = Source;
+  Object.assign(globalThis, made);
+  t.after(() => { for (const name of Object.keys(made)) delete globalThis[name]; });
+  t.mock.method(globalThis, 'fetch', async (url) => new Response(readFileSync(url)));
+  return { ctx, sources };
+}
+
+test('voices that share a note never all begin at once, however busy the page is', async (t) => {
+  const { ctx, sources } = pretend(t, 0.004), sound = createSound({ context: ctx }), string = { id: 1, lines: [{}] };
+  for (const instrument of ['choir', 'synth']) {
+    for (const event of [{ type: 'pluck', line: 0, midi: 60, velocity: 1 }, { type: 'hold', notes: [60], level: 1, width: 0.5, pan: 0 }]) {
+      sources.length = 0;
+      sound.play({ ...event, string, instrument });
+      const voices = sources.filter((source) => source.periodicWave || source.type);
+      assert.ok(voices.length >= 3);
+      for (const { late } of voices) assert.ok(late <= 0, `${instrument}, ${event.type}: asked for ${(late * 1000).toFixed(1)} ms ago`);
+      sound.play({ type: 'rest', string });
+    }
+  }
+});
+
+test('whatever begins to sound also ends, even if no more events come', async (t) => {
+  const { ctx, sources } = pretend(t), sound = createSound({ context: ctx });
+  sources.length = 0; // the desk's own never stops
+  assert.equal(sound.rate(), ctx.sampleRate);
+  await Promise.all(INSTRUMENTS.map(({ id }) => sound.load(id)));
+  let seed = 5;
+  const random = (most) => Math.floor((seed = seed * 16807 % 2147483647) / 2147483647 * most);
+  for (let i = 0; i < 4000; i++) {
+    const id = random(9), lines = id % 2 ? 1 : 4, string = { id, lines: Array(lines).fill({}) }, midi = 45 + random(40);
+    const instrument = INSTRUMENTS[(id + Math.floor(i / 500)) % 8].id; // every string changes it now and then
+    const kind = ['hold', 'hold', 'hold', 'hold', 'pluck', 'pluck', 'pluck', 'bend', 'rest', 'end'][random(10)];
+    sound.play({
+      type: kind, string, instrument, midi, notes: string.lines.map((_, k) => midi + 4 * k), line: random(lines), pan: 0, width: random(10) / 10,
+      level: 0.8, velocity: 0.3 + random(8) / 10, delay: random(10) / 100, kept: random(2) === 1, removed: random(2) === 1,
+    });
+    ctx.currentTime += random(30) / 1000;
+    await null; // the next frame
+  }
+  assert.ok(sources.length > 2000);
+  for (const { end } of sources) assert.ok(end < ctx.currentTime + 15, `still sounds ${end - ctx.currentTime} s later`);
+});
+
 // ---- without speakers ----
 
 test('nothing breaks where there is no sound yet', async () => {
@@ -207,6 +284,7 @@ test('nothing breaks where there is no sound yet', async () => {
   sound.silence();
   sound.wave(wave);
   assert.equal(sound.level(), 0);
+  assert.equal(sound.rate(), RATE);
   assert.ok(wave.every((x) => x === 0));
   assert.ok(sound.loaded('choir') && sound.loaded('synth') && !sound.loaded('guitar'));
   await sound.load('choir');

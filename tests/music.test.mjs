@@ -179,6 +179,19 @@ test('a rung only changes once its boundary is clearly passed, in both direction
   assert.equal(rung(1, 8, 24), 7);
 });
 
+test('a width that is headed further changes its rung right at the boundary, but not before it', () => {
+  const at = (x, previous, headed) => rung(x / 13, 13, previous, headed / 13);
+  assert.equal(at(5.01, 4, 5.3), 5);
+  assert.equal(at(4.99, 4, 7), 4, 'it is not there yet');
+  assert.equal(at(5.01, 4, 5.1), 4, 'it may well turn round');
+  assert.equal(at(5.3, 4, 4.9), 4, 'it is on its way back');
+  assert.equal(at(4.99, 5, 4.7), 4);
+  assert.equal(at(5.01, 5, 3), 5);
+  assert.equal(at(4.99, 5, 4.9), 5);
+  assert.equal(at(13, 11, 15), 12);
+  assert.equal(at(0, 1, -2), 0);
+});
+
 test('a hand trembling on a boundary plays one note, not two', () => {
   let step = 4, changes = 0;
   for (let i = 0; i < 1000; i++) {

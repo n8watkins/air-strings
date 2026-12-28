@@ -14,6 +14,8 @@ The choir and the synth are not recordings. The browser makes them.
 
 **How they were cut:** the cleanest take of each chosen note was trimmed to the instant it sounds, cleared of room noise and stray clicks, measured for pitch, matched in loudness to its neighbours, and laid end to end with silence between; the violin's pitch and level were also steadied, and a stretch of each of its notes was prepared to repeat without a seam.
 
+**The high notes of the bass:** its recordings end at D♯2 (39). Played faster to reach higher, that note dies too soon and sounds like a toy, so the notes from G2 (43) up are not recordings. Each was made from a recorded one: taken apart into its overtones and the noise of the finger, and put together again at the higher pitch, with the ring and the brightness that the real notes lead up to. The ends of A1 (33) and C2 (36), which were recorded shorter than the others, were drawn out in the same way.
+
 ## `notes.json`
 
 One entry per instrument. `gain` makes the instruments equally loud. `seconds` is the length of the file. `notes` lists what is in it, lowest first:

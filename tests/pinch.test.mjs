@@ -321,20 +321,6 @@ test('after a pause every hand is a new hand', () => {
   assert.equal(at(3066), undefined);
 });
 
-test('a pinch that pressed a button stays busy until it opens', () => {
-  const filter = createHandFilter(), at = (i, pose) => filter.update({ raw: [sighting(pose, 640, 360, 110)], now: i * 33, view: VIEW })[0];
-  let hand;
-  for (let i = 0; i < 5; i++) hand = at(i, PINCH);
-  assert.deepEqual([hand.pinching, hand.busy], [true, false]);
-  hand.busy = true;
-  hand = at(5, PINCH);
-  assert.equal(hand.busy, true);
-  for (let i = 6; i < 12; i++) hand = at(i, OPEN);
-  assert.deepEqual([hand.pinching, hand.busy], [false, false]);
-  for (let i = 12; i < 16; i++) hand = at(i, PINCH);
-  assert.deepEqual([hand.pinching, hand.busy], [true, false]);
-});
-
 // The photos show people signing the numbers 0 to 9. The first PINCHES of them are the 9 and the 0, which are pinches. Of each
 // photo there are 14 signed bytes: where the thumb tip, the four joints of the index finger, the middle and the little knuckle are,
 // seen from the wrist.

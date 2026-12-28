@@ -100,15 +100,16 @@ export function chord(midi, { key, scale, shape }) {
   return { name: third === 3 ? `${name}m` : name, notes: shapeOf(SHAPES)(third).map((up) => root + up) };
 }
 
-const PAST = 0.18; // of a rung: how far over a boundary the width must go before the note changes
+const PAST = 0.18; // of a rung: how far beyond a boundary the width must be headed before the note changes
 
 /**
- * Width 0..1 to a rung. Rung i covers i/count .. (i+1)/count. With the previous rung given, a boundary only
- * counts once it is clearly passed, so a trembling hand on the line between two notes does not play both.
+ * Width 0..1 to a rung. Rung i covers i/count .. (i+1)/count. With the previous rung given, a boundary only counts once it is
+ * passed and the width is headed clearly beyond it, so a hand on the line between two notes does not play both.
  */
-export function rung(u, count, previous = null) {
-  const x = clamp(u, 0, 1) * count, last = count - 1;
-  if (previous === null) return Math.min(last, Math.floor(x));
-  const up = Math.floor(x - PAST), down = Math.min(last, Math.floor(x + PAST));
+export function rung(u, count, previous = null, headed = u) {
+  const x = clamp(u, 0, 1) * count, goal = headed * count;
+  const at = (place) => Math.min(count - 1, Math.floor(place));
+  if (previous === null) return at(x);
+  const up = at(Math.min(x, goal - PAST)), down = at(Math.max(x, goal + PAST));
   return up > previous ? up : down < previous ? down : previous;
 }

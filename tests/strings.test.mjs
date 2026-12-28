@@ -6,6 +6,7 @@ import { createStrings } from '../js/strings.js';
 const STAGE = { w: 1440, h: 900 };
 const PALM = 100;
 const SLIP = 0.014 * STAGE.h;
+const HANG = 800; // ms a string stays once the camera has lost every hand on it, and in which a held note fades
 
 const INSTRUMENTS = {
   guitar: { id: 'guitar', kind: 'plucked', low: 40, shape: 'strum', ring: 3 },
@@ -33,7 +34,8 @@ function dice(seed) {
 /** Everything that must hold after every single frame, whatever the hands did. */
 function watchdog(strings) {
   const books = new Map(); // string id -> what became of it
-  let now = 0;
+  const sights = new Map(); // hand id -> for how many ms the camera has not seen it, since when it has been open, and in how many pictures
+  let now = 0, looked = 0;
 
   const finite = (value, path) => {
     if (typeof value === 'number') assert.ok(Number.isFinite(value), `${path} is ${value}`);
@@ -81,6 +83,15 @@ function watchdog(strings) {
 
   function look(hands, stage, opts, events) {
     const { live, kept, fading } = strings, holders = [];
+    if (!stage.w || !stage.h) hands = []; // a hidden page sees nobody,
+    for (const sight of sights.values()) sight.lost += Math.min(250, now - looked); // and one that stalls has not looked either
+    const before = looked;
+    looked = now;
+    for (const { id, pinching, gap, coasting } of hands) {
+      const { lost = 0, open = null, times = 0 } = sights.get(id) ?? {};
+      sights.set(id, { lost: coasting ? lost : 0, open: pinching ? null : open ?? now, times: pinching ? 0 : times + (gap >= 0.6) });
+    }
+    const listed = (id) => hands.find((hand) => hand.id === id);
     assert.ok(kept.length <= 16);
     assert.ok(fading.length <= 80);
     if (live) assert.ok(live.heldA !== null || live.heldB !== null, 'a live string is in somebody’s hand');
@@ -97,18 +108,22 @@ function watchdog(strings) {
         share(line.amp, 'amp');
         if (line.dent) assert.ok(line.dent.s > 0 && line.dent.s < 1 && Math.abs(line.dent.d) <= 0.014 * stage.h, 'a dent is small');
       }
+      const book = books.get(str.id);
+      if (listed(str.heldA) || listed(str.heldB)) book.seen = now; // somebody has hold of it
       for (const id of [str.heldA, str.heldB]) {
         if (id === null) continue;
         holders.push(id);
-        const hand = hands.find((other) => other.id === id);
-        assert.ok(hand?.pinching && !hand.busy, `${id} holds an end`);
+        const hand = listed(id), { lost, open, times } = sights.get(id);
+        if (hand) assert.ok(hand.pinching || (now - open < 130 && times < 2), `${id} holds an end`);
+        else assert.ok(lost <= HANG || book.seen >= before, `${id} has been gone for ${lost} ms`);
       }
-      const holds = events.filter((event) => event.type === 'hold' && event.string === str).length;
+      const holds = events.filter((event) => event.type === 'hold' && event.string === str);
       const sings = INSTRUMENTS[str.instrument].kind === 'held' && str.heldA !== null && str.heldB !== null && !opts.resting;
-      assert.equal(holds, sings ? 1 : 0, 'a held instrument sounds exactly while both ends are held');
+      const lost = sings ? Math.max(sights.get(str.heldA).lost, sights.get(str.heldB).lost) : 0;
+      assert.equal(holds.length, sings && lost < HANG ? 1 : 0, 'a held instrument sounds exactly while both ends are held');
+      for (const { level } of holds) assert.ok(level <= 1 - (lost / HANG) ** 2 + 1e-9, `${level} after ${lost} ms without a hand`);
 
       // What was plucked last is what the string shows, once a strum has had the time to run through.
-      const book = books.get(str.id);
       if (book.step !== str.step || book.label !== str.label) Object.assign(book, { step: str.step, label: str.label, since: now });
       const settled = now - book.since > 200 && opts.scale !== 'slide' && INSTRUMENTS[str.instrument].kind === 'plucked';
       if (str === live && settled) str.lines.forEach((line, i) => assert.equal(book.lines.get(i)?.midi, line.midi, `${str.label}, line ${i}`));
@@ -134,13 +149,13 @@ function player({ noise = 1.2, seed = 1, stage = STAGE, ...settings } = {}) {
     const x = hand.x + shake(), y = hand.y + shake(), tip = { x, y: y - reach(hand) + (hand.tipOff ?? 0) };
     // Once a hand has let go, the point between its fingers wanders off, for they do not part evenly.
     const off = hand.pinching ? 0 : 0.2 * hand.size * hand.open, pinch = { x: x + off, y: y - off };
-    return (hand.seen = { id, pinch, tip, thumb: { x, y }, pinching: hand.pinching, gap: hand.open, size: hand.noSize ? undefined : hand.size, points: [], coasting: false, busy: !!hand.busy });
+    return (hand.seen = { id, pinch, tip, thumb: { x, y }, pinching: hand.pinching, gap: hand.open, size: hand.noSize ? undefined : hand.size, points: [], coasting: false });
   }
 
   function frame(ms = 1000 / 30) {
     now += ms;
     for (const hand of hands.values()) {
-      hand.open = hand.pinching && !hand.parting ? 0 : Math.min(1, hand.open + 0.4);
+      hand.open = hand.pinching && !hand.parting ? 0 : Math.min(hand.most ?? 1, hand.open + 0.4); // some never open all the way
       if (hand.lost !== undefined) hand.lost--;
     }
     const seen = [...hands].filter(([, hand]) => !hand.gone).map(see);
@@ -173,10 +188,14 @@ function player({ noise = 1.2, seed = 1, stage = STAGE, ...settings } = {}) {
     },
     poke(id, [x, y], ms) { return self.move({ [id]: [x, y + reach(hands.get(id))] }, ms); },
     pinch(...ids) { for (const id of ids) hands.get(id).pinching = true; return frame(); },
-    open(...ids) { for (const id of ids) hands.get(id).pinching = false; return frame(); },
+    /** Opens hands, and waits for the second picture that shows it: one alone could be a mistake. */
+    open(...ids) { for (const id of ids) hands.get(id).pinching = false; return [...frame(), ...frame()]; },
+    lose(...ids) { for (const id of ids) hands.get(id).gone = true; return self; },
+    /** The camera finds a hand again. It cannot tell which one it was, so it gets a new name. */
+    find(id, name, more = {}) { hands.set(name, { ...hands.get(id), gone: false, ...more }); hands.delete(id); return self; },
     /** Pinches both hands around the middle and pulls them until the string is `length` long. */
-    pull(length, { x = 700, y = 450, ms = 700 } = {}) {
-      self.show('a', x - 40, y).show('b', x + 40, y);
+    pull(length, { x = 700, y = 450, ms = 700, size = PALM } = {}) {
+      self.show('a', x - 40, y, { size }).show('b', x + 40, y, { size });
       return [...self.pinch('a', 'b'), ...self.move({ a: [x - length / 2, y], b: [x + length / 2, y] }, ms), ...self.wait(200)];
     },
     /** One stroke of a fingertip through the string, from above or from below. */
@@ -219,6 +238,16 @@ test('pinching with both hands makes a string, wherever they are', () => {
   assert.equal(p.live.endedAt, null);
   assert.equal(p.live.born, p.now);
   assert.equal(p.live.step, rungAt(p.live, Math.hypot(480, 200)));
+});
+
+test('a hand that the camera has just lost makes no string until it is back', () => {
+  const p = player();
+  p.show('a', 500, 450).show('b', 900, 450);
+  p.pinch('a');
+  p.hand('a').lost = 4;
+  assert.deepEqual(p.pinch('b'), []);
+  assert.deepEqual(p.wait(66), []);
+  assert.deepEqual(p.wait(100).map((e) => e.type), ['start', 'pluck']);
 });
 
 test('the range is frozen when the string is made', () => {
@@ -266,47 +295,92 @@ test('a hand that only shakes plays nothing', () => {
   }
 });
 
-test('arms that float do not change the note of a string at rest, a small pull does', () => {
-  for (const ms of [100, 200, 300, 400, 600, 900, 1300]) {
-    const p = player({ noise: 0 });
+test('arms that float do not change the note of a string at rest, wherever on its ladder that is', () => {
+  for (const scale of ['minorPent', 'chromatic']) for (const rungs of [4.5, 4.95, 5, 5.05]) {
+    const p = player({ noise: 0, scale });
     p.pull(250);
-    const { range, count } = p.live, rungs = (n) => range.min + n / count * (range.max - range.min);
-    const pullTo = (n, time) => p.move({ b: [p.hand('a').x + rungs(n), 450] }, time);
-    pullTo(5.1, ms); // just past the boundary, where the old note still holds
+    const { range, count } = p.live, x = p.hand('a').x + range.min + rungs / count * (range.max - range.min);
+    p.move({ b: [x, 450] }, 300);
     p.wait(300);
-    assert.equal(p.live.step, 4);
-    assert.deepEqual([...pullTo(5.2, 1500), ...pullTo(5.1, 1500), ...pullTo(5.2, 300)], [], `pulled there in ${ms} ms`);
-    assert.deepEqual(midis(pullTo(5.35, 200)), [choose().ladder[5]]);
+    for (const [px, seconds] of [[8, 1], [12, 2], [15, 5]]) for (let t = 0; t < 10; t += 1 / 30) {
+      p.hand('b').x = x + px * Math.sin(2 * Math.PI * t / seconds);
+      assert.deepEqual(p.frame(), [], `${scale}, ${rungs} rungs: ${px} px in ${seconds} s`);
+    }
   }
 });
 
-test('while a string is pulled its note follows at once, in the very frame that crosses a boundary', () => {
+test('a pull to the next note is heard, however small it is', () => {
+  for (const scale of ['minorPent', 'chromatic']) for (const ms of [130, 250, 450]) {
+    const p = player({ noise: 0, scale }), notes = choose({ scale }).ladder;
+    p.pull(400);
+    p.move({ b: [p.hand('a').x + lengthOf(p.live, 6), 450] }, 300);
+    for (const step of [7, 8, 7, 6, 5, 6]) {
+      p.wait(500);
+      const events = [...p.move({ b: [p.hand('a').x + lengthOf(p.live, step), 450] }, ms), ...p.wait(100)];
+      assert.deepEqual(midis(events), [notes[step]], `${scale}, to ${step} in ${ms} ms`);
+    }
+  }
+});
+
+test('a camera that sees badly moves no note, and a pull is still heard', () => {
+  for (const size of [100, 45]) for (let seed = 1; seed <= 6; seed++) {
+    const p = player({ noise: 4, seed });
+    p.pull(300, { size });
+    const { range, count } = p.live, to = (rungs) => ({ b: [p.hand('a').x + range.min + rungs / count * (range.max - range.min), 450] });
+    p.move(to(5), 300); // right on a boundary
+    p.wait(1000);
+    assert.deepEqual(midis(p.wait(6000)), [], `seed ${seed}`);
+    const { step } = p.live, events = p.move(to(step + 2.5), 400);
+    assert.deepEqual(midis([...events, ...p.wait(200)]), choose().ladder.slice(step + 1, step + 3), `seed ${seed}`);
+  }
+});
+
+test('while a string is pulled its note changes in the very frame that crosses a boundary', () => {
   for (const scale of ['minorPent', 'chromatic']) for (const speed of [40, 100, 250, 1000]) { // px per second
     const p = player({ scale, noise: 0 });
     p.pull(300);
-    p.hand('b').x += 40; // awake
-    p.frame();
-    for (let length = 340, step; length < 700; length += speed / 30) {
+    for (let length = 300; length < 800; length += speed / 30) {
       p.hand('b').x = p.hand('a').x + length;
-      step = p.live.step;
       p.frame();
-      assert.equal(p.live.step, rung(p.live.width, p.live.count, step), `${scale} at ${speed} px/s, ${length}`);
+      if (length < 345) continue; // by then it is clear that this is a pull
+      const { width, count, step } = p.live, over = width * count - Math.floor(width * count);
+      // A slow one may still turn round there: that takes as much of the next rung as always.
+      assert.ok(step === rung(width, count) || (speed < 100 && over < 0.18 && step === rung(width, count) - 1), `${scale} at ${speed} px/s, ${length}`);
     }
   }
 });
 
-test('however slow the pull, each note sounds before the hands reach the middle of its rung', () => {
-  for (const scale of ['minorPent', 'chromatic']) for (const speed of [15, 40, 120]) { // px per second
+test('however slow the pull, its note is never far behind the hands', () => {
+  for (const scale of ['minorPent', 'chromatic']) for (const speed of [4, 15, 40, 120]) { // px per second
     const p = player({ scale, noise: 0.3 });
     p.pull(300);
-    const { step } = p.live;
-    for (let length = 300; length < 620; length += speed / 30) {
+    const { step, range, count } = p.live, unit = (range.max - range.min) / count;
+    for (let length = 300; length < 560; length += speed / 30) {
       p.hand('b').x = p.hand('a').x + length;
       p.frame();
-      assert.ok(p.live.width * p.live.count - p.live.step < 1.5, `${scale} at ${speed} px/s, ${length}`);
+      const behind = (p.live.width * count - p.live.step - 1) * unit;
+      assert.ok(behind < 0.55 * PALM, `${scale} at ${speed} px/s, ${length}: ${behind} px`);
     }
-    assert.ok(p.live.step > step + 2);
+    assert.ok(p.live.step >= step + 2);
   }
+});
+
+test('on a small screen the ladder ends early, so that no rung is too narrow to be found', () => {
+  const count = (scale, stage, size = PALM) => {
+    const p = player({ scale, stage, noise: 0 });
+    p.show('a', 0.4 * stage.w, 300, { size }).show('b', 0.6 * stage.w, 300, { size });
+    p.pinch('a', 'b');
+    const { range, lines } = p.live, { ladder } = choose({ scale });
+    p.move({ a: [0, 300], b: [stage.w, 300] }, 700);
+    assert.equal(lines[0].midi, ladder[p.live.count - 1], 'the widest pull is its last note');
+    if (p.live.count < ladder.length) assert.ok((range.max - range.min) / p.live.count >= 0.24 * size || p.live.count === 5);
+    return p.live.count;
+  };
+  const phone = { w: 390, h: 844 };
+  assert.deepEqual([count('minorPent', STAGE), count('chromatic', STAGE)], [13, 25]);
+  assert.deepEqual([count('minorPent', phone), count('chromatic', phone)], [12, 12]);
+  assert.equal(count('chromatic', phone, 60), 20, 'further away there is room for more');
+  assert.equal(count('minorPent', phone, 390), 5, 'and there are always a few');
 });
 
 test('a fast pull is a glissando: every rung passed in a frame, spread over that frame', () => {
@@ -434,13 +508,13 @@ test('a held instrument sounds while both ends are held, a little louder when th
 test('a held instrument rests when one hand opens, and sings again when it is taken back', () => {
   const p = player({ instrument: 'violin' });
   p.pull(500);
-  assert.deepEqual(p.open('a').map((e) => e.type), ['rest']);
+  assert.deepEqual(p.open('a').map((e) => e.type), ['hold', 'rest']);
   assert.deepEqual(p.wait(600), []);
   assert.deepEqual(p.move({ b: [1100, 450] }, 400), [], 'moving the other hand is silent');
   const [again] = p.pinch('a');
   assert.equal(again.type, 'hold');
   assert.equal(again.notes[0], p.live.lines[0].midi);
-  assert.deepEqual(p.open('a', 'b').map((e) => e.type), ['rest', 'end'], 'no pluck when it ends');
+  assert.deepEqual(p.open('a', 'b').map((e) => e.type), ['hold', 'rest', 'end'], 'no pluck when it ends');
 });
 
 test('while resting, a held instrument is silent', () => {
@@ -478,7 +552,7 @@ test('an end stays where the fingers parted, even if it takes a while until that
     p.pull(400 + 50 * seed);
     const { step } = p.live, { x } = p.live.a;
     p.hand('a').parting = true;
-    assert.deepEqual([...p.wait(66), ...p.move({ a: [x + 110, 380] }, 200)], [], `seed ${seed}`);
+    assert.deepEqual([...p.wait(66), ...p.move({ a: [x + 60, 400] }, 200)], [], `seed ${seed}`);
     assert.deepEqual(p.open('a'), []);
     near(p.live.a.x, x, 4);
     near(p.live.a.y, 450, 4);
@@ -506,22 +580,61 @@ test('an end only waits for a moment, and is there again when the fingers meet',
   near(p.live.a.x, 440, 1, 'it does not wait for ever');
 });
 
-test('fingers that look open do not hold up a pull, whether it is fast or slow', () => {
-  const follows = (p, px) => { for (let i = 0; i < 8; i++) { p.hand('a').x -= px; p.frame(); near(p.live.a.x, p.hand('a').x, 0.01, `${px} px a frame`); } };
-  const fast = player({ noise: 0 });
-  fast.pull(400);
-  Object.assign(fast.hand('a'), { parting: true, open: 0.6 }); // blurred in the very first frame of a quick pull
-  follows(fast, 40);
+test('fingers that look open do not hold up a pull for long, and never one that is under way', () => {
+  const quick = player({ noise: 0 });
+  quick.pull(400);
+  const a = quick.hand('a');
+  Object.assign(a, { parting: true, open: 0.6 }); // blurred from its very first frame
+  for (const out of [40, 80, 120, 160, 200]) {
+    a.x = 500 - out;
+    quick.frame();
+    near(quick.live.a.x, out < 0.9 * PALM ? 500 : a.x, 0.01, `${out} px`);
+  }
   const slow = player({ noise: 0 });
   slow.pull(400);
-  follows(slow, 5);
-  Object.assign(slow.hand('a'), { parting: true, open: 0.6 });
-  follows(slow, 5);
+  const b = slow.hand('b');
+  for (let i = 0; i < 20; i++) {
+    b.x += 5;
+    if (i === 10) Object.assign(b, { parting: true, open: 0.6 });
+    slow.frame();
+    near(slow.live.b.x, b.x, 0.01, `after ${i} frames`);
+  }
+});
+
+test('one picture of an open hand is not enough to let go', () => {
+  for (const instrument of ['guitar', 'violin']) for (const gap of [0.5, 1]) {
+    const p = player({ noise: 0, instrument });
+    p.pull(500);
+    const { step, a } = p.live;
+    for (let i = 0; i < 5; i++) {
+      Object.assign(p.hand('a'), { pinching: false, open: gap - 0.4 });
+      const events = p.frame();
+      p.hand('a').pinching = true;
+      events.push(...p.wait(100));
+      assert.ok(events.every((e) => e.type === 'hold' && e.level > 0.7), instrument);
+    }
+    assert.deepEqual([p.live.heldA, p.live.step, p.live.a], ['a', step, a]);
+  }
+});
+
+test('fingers that are clearly apart let go with the second picture, others after 130 ms', () => {
+  for (const [gap, ms] of [[1, 33], [0.6, 33], [0.5, 133]]) {
+    const p = player({ noise: 0 });
+    p.pull(500);
+    const hand = p.hand('a');
+    let time = -1000 / 30;
+    while (p.live.heldA && time < 1000) {
+      Object.assign(hand, { pinching: false, open: gap - 0.4 });
+      p.frame();
+      time += 1000 / 30;
+    }
+    near(time, ms, 1, `a gap of ${gap}`);
+  }
 });
 
 test('a new string follows at once, though the smoothed fingers have yet to meet', () => {
   const strings = createStrings(), opts = choose();
-  const hand = (id, x, pinching, gap) => ({ id, pinch: { x, y: 450 }, tip: { x, y: 420 }, thumb: { x, y: 450 }, pinching, gap, size: 100, points: [], coasting: false, busy: false });
+  const hand = (id, x, pinching, gap) => ({ id, pinch: { x, y: 450 }, tip: { x, y: 420 }, thumb: { x, y: 450 }, pinching, gap, size: 100, points: [], coasting: false });
   let now = 1000;
   for (const [x, pinching, gap] of [[640, false, 1], [640, false, 1], [640, true, 0.9], [636, true, 0.8], [632, true, 0.7], [628, true, 0.3]]) {
     strings.update({ hands: [hand('a', x, pinching, gap), hand('b', 760, pinching, gap)], now: now += 33, stage: STAGE, opts });
@@ -761,6 +874,14 @@ test('a hand that lets go and strikes at once is not held back', () => {
   assert.ok(p.now < 6200 && of(events, 'pluck').length === 1, `${events.length} within 150 ms`);
 });
 
+test('a hand that stays where it let go can pluck there a moment later', () => {
+  const p = player({ noise: 0 });
+  p.pull(600);
+  p.open('a');
+  p.move({ a: [470, 470] }, 200);
+  assert.equal(p.poke('a', [470, 480], 66).length, 1);
+});
+
 test('a stroke the camera lost sight of halfway still sounds', () => {
   const p = pinned({ noise: 0 });
   p.stroke('a', { from: -100, to: -60, ms: 66 });
@@ -812,36 +933,164 @@ test('it ends when the second hand opens, however long that takes', () => {
   assert.equal(p.live, null);
 });
 
-test('a hand the camera loses for a moment holds on, one that is gone has let go', () => {
-  const p = player();
-  p.pull(500);
-  p.hand('a').lost = 9;
-  assert.deepEqual(of(p.wait(260), 'end'), []);
-  assert.equal(p.live.heldA, 'a');
-  p.wait(300);
-  assert.equal(p.live.heldA, 'a');
-  p.hand('a').gone = true;
-  p.frame();
-  assert.equal(p.live.heldA, null);
-  near(p.live.a.x, 450, 4);
-  p.hand('b').gone = true;
-  assert.equal(of(p.frame(), 'end').length, 1);
-});
-
-test('a hand that was lost while holding, and comes back still pinching, takes its end again from further away', () => {
-  const back = (after, distance) => {
+test('a hand that the camera loses keeps its end for as long as the other one holds on', () => {
+  for (const ms of [200, 1000, 30000]) {
     const p = player({ noise: 0 });
     p.pull(500);
-    p.hand('a').gone = true;
-    p.wait(after);
-    Object.assign(p.hand('a'), { gone: false, x: 450 - distance });
-    p.wait(66);
-    return p.live.heldA;
-  };
-  assert.equal(back(700, 180), 'a');
-  assert.equal(back(700, 220), null);
-  assert.equal(back(4000, 180), null, 'not for ever');
-  assert.equal(back(4000, 80), 'a', 'after that it is a pinch like any other');
+    const { a, step } = p.live;
+    p.hand('a').lost = 9; // at first the tracker makes up for it
+    assert.deepEqual(p.wait(300), []);
+    p.lose('a');
+    assert.deepEqual(p.wait(ms), []);
+    assert.deepEqual([p.live.heldA, p.live.a, p.live.step], ['a', a, step]);
+    assert.ok(midis(p.move({ b: [p.hand('b').x + 200, 450] }, 300)).length > 1, 'and the other one goes on playing');
+    const end = of([...p.open('b'), ...p.frame()], 'end');
+    assert.equal(end.length, ms > HANG ? 1 : 0, `gone for ${ms} ms`);
+  }
+});
+
+test('once the camera has lost both hands the string stays for 0.8 s, then it goes the way it always does', () => {
+  for (const [instrument, keep, last] of [['guitar', false, ['pluck', 'end']], ['guitar', true, ['end']], ['violin', false, ['end']], ['choir', true, ['end']]]) {
+    const p = player({ noise: 0, instrument, keep });
+    const happens = (ms) => p.wait(ms).map((e) => e.type).filter((type) => type !== 'hold' && type !== 'rest');
+    p.pull(500);
+    p.lose('a').wait(200);
+    p.lose('b');
+    assert.deepEqual(happens(HANG - 40), [], instrument);
+    assert.ok(p.live);
+    assert.deepEqual(happens(80), last, instrument);
+    assert.deepEqual([p.live, p.strings.kept.length], [null, keep ? 1 : 0]);
+    assert.deepEqual(p.wait(1000), []);
+  }
+});
+
+test('a held note fades when the camera loses a hand, and swells again when that is back', () => {
+  for (const who of [['a'], ['b'], ['a', 'b']]) {
+    const p = player({ noise: 0, instrument: 'violin' });
+    p.pull(500);
+    p.wait(1000);
+    p.lose(...who);
+    const levels = [];
+    for (let t = 0; t < 700; t += 1000 / 30) levels.push(p.frame()[0].level);
+    levels.forEach((level, i) => assert.ok(!i || level <= levels[i - 1]));
+    near(levels[8], 0.75, 0.01, 'a moment makes no difference');
+    assert.ok(levels.at(-1) < 0.25, `${levels.at(-1)} is left after 0.7 s`);
+    for (const id of who) p.find(id, `${id} again`);
+    const [first] = p.frame();
+    assert.deepEqual([first.type, p.live.heldA], ['hold', who.includes('a') ? 'a again' : 'a']);
+    assert.ok(first.level < 0.45, 'it does not jump');
+    p.wait(500);
+    near(p.frame()[0].level, 0.75, 0.05);
+    p.lose(...who.map((id) => `${id} again`));
+    assert.equal(of(p.wait(850), 'rest').length, 1);
+    assert.deepEqual(p.wait(1000), []);
+  }
+});
+
+test('a hand that comes back pinching takes its own end again, wherever it is by now', () => {
+  for (const ms of [100, 1000, 10000]) for (const [dx, dy] of [[0, 0], [-60, 0], [-300, 200]]) {
+    const p = player({ noise: 0 });
+    p.pull(500);
+    const { id } = p.live, { ladder } = choose();
+    p.lose('a').wait(ms);
+    p.find('a', 'c', { x: 450 + dx, y: 450 + dy });
+    const events = [...p.frame(), ...p.wait(300)];
+    assert.deepEqual([p.live.id, p.live.heldA, p.live.a.x, p.live.a.y], [id, 'c', 450 + dx, 450 + dy], `after ${ms} ms`);
+    assert.equal(p.live.step, rungAt(p.live, Math.hypot(500 - dx, dy)));
+    assert.ok(!events.length || events.at(-1).midi === ladder[p.live.step]);
+    p.wait(1000);
+    assert.deepEqual(p.lose('b').wait(300), []);
+    assert.equal(p.live.heldA, 'c', 'the name it had before is forgotten');
+  }
+});
+
+test('a hand that comes back goes for its own end first, though another one is nearer', () => {
+  const p = player({ keep: true, noise: 0 });
+  p.pull(300, { y: 200 });
+  p.open('a', 'b');
+  p.wait(600);
+  p.pull(500, { y: 600 });
+  const { id } = p.live, [kept] = p.strings.kept;
+  p.lose('a').wait(500);
+  p.find('a', 'c', { x: 550, y: 210 }).frame();
+  assert.deepEqual([p.live.id, p.live.heldA, kept.heldA], [id, 'c', null]);
+});
+
+test('a hand that is back is one of the lost ones, not both', () => {
+  const p = player({ noise: 0 });
+  p.pull(500);
+  p.lose('a', 'b').wait(200);
+  p.find('a', 'c').frame();
+  assert.equal(p.live.heldA, 'c');
+  p.open('c');
+  p.wait(250);
+  assert.deepEqual([p.live.heldA, p.live.heldB], [null, 'b'], 'open, it only let go of its own end');
+  p.hand('c').x = 600;
+  p.pinch('c');
+  assert.equal(p.live.heldB, 'b');
+});
+
+test('hands that come back about where they were change nothing', () => {
+  const p = player({ noise: 0 });
+  p.pull(400);
+  const { a, range, count, step } = p.live, x = a.x + range.min + (step + 0.97) / count * (range.max - range.min);
+  p.move({ b: [x, 450] }, 300);
+  p.wait(500);
+  p.lose('a', 'b').wait(500);
+  p.find('a', 'c').find('b', 'd', { x: x + 18 }); // over a boundary, but no further than arms float
+  assert.deepEqual(p.wait(1000), []);
+  assert.deepEqual([p.live.heldA, p.live.heldB, p.live.step], ['c', 'd', step]);
+});
+
+test('a hand that comes back may take a moment to show that it is pinching', () => {
+  for (const [most, ms] of [[1, 130], [0.5, 600]]) { // half open fingers say neither yes nor no
+    const p = player({ noise: 0 });
+    p.pull(500);
+    p.lose('a').wait(500);
+    p.find('a', 'c', { x: 300, pinching: false, most }).wait(ms);
+    assert.equal(p.live.heldA, 'a');
+    p.pinch('c');
+    assert.equal(p.live.heldA, 'c');
+  }
+});
+
+test('a hand that comes back open has let go: the nearest end that a lost hand had is free', () => {
+  const p = player({ noise: 0, instrument: 'violin' });
+  p.pull(500);
+  p.lose('a', 'b').wait(300);
+  p.find('b', 'c', { x: 900, y: 600, pinching: false, open: 1 });
+  assert.equal(of(p.wait(190), 'rest').length, 0);
+  assert.equal(of(p.wait(70), 'rest').length, 1);
+  assert.deepEqual([p.live.heldA, p.live.heldB, p.live.b.x], ['a', null, 950]);
+  p.find('a', 'd', { x: 200 }).frame();
+  assert.deepEqual([p.live.heldA, p.live.heldB], ['d', null]);
+  p.move({ c: [940, 460] }, 300);
+  p.pinch('c');
+  assert.equal(p.live.heldB, 'c', 'and can take it again, like any other');
+});
+
+test('only a hand that turned up after another one was lost can be that one', () => {
+  const p = player({ noise: 0 });
+  p.show('third', 700, 800);
+  p.pull(500);
+  p.lose('a').wait(500);
+  assert.equal(p.live.heldA, 'a', 'an open hand that was there all along changes nothing');
+  p.pinch('third');
+  assert.equal(p.live.heldA, 'a', 'and its pinch takes nothing that is out of reach');
+  p.open('third');
+  p.move({ third: [460, 470] }, 300);
+  p.pinch('third');
+  assert.equal(p.live.heldA, 'third', 'but what is within reach');
+});
+
+test('a page that stalls does not cost a string', () => {
+  const p = player({ noise: 0 });
+  p.pull(500);
+  const { id } = p.live;
+  p.lose('a', 'b').frame(5000);
+  p.find('a', 'c').find('b', 'd');
+  assert.deepEqual(p.wait(300), []);
+  assert.deepEqual([p.live.id, p.live.heldA, p.live.heldB], [id, 'c', 'd']);
 });
 
 // ---- keeping strings ----
@@ -889,18 +1138,24 @@ test('two hands opening one after the other are one gesture: the string stays as
   }
 });
 
-test('a string that was put back the way it was stays silent when it is taken again', () => {
+test('a hand that moves while the other one lets go plays nothing yet', () => {
   const p = player({ keep: true, noise: 0 });
   p.pull(500);
   const { step } = p.live, str = p.live;
   p.open('a');
-  assert.ok(midis(p.move({ b: [p.hand('b').x + 150, 450] }, 100)).length > 0);
+  assert.deepEqual(p.move({ b: [p.hand('b').x + 150, 450] }, 100), []);
   assert.deepEqual(p.open('b').map((e) => e.type), ['end']);
   assert.equal(str.step, step);
   p.wait(300);
   p.move({ a: [450, 450] }, 200);
-  assert.deepEqual(p.pinch('a'), []);
+  assert.deepEqual(p.pinch('a'), [], 'it was put back the way it was, so there is nothing new to hear');
   assert.equal(str.heldA, 'a');
+  // But if it holds on, the string is where that hand has taken it.
+  const q = player({ noise: 0 });
+  q.pull(500);
+  q.open('a');
+  assert.deepEqual(q.move({ b: [q.hand('b').x + 150, 450] }, 100), []);
+  assert.deepEqual(midis(q.wait(300)).slice(-1), [choose().ladder[rungAt(q.live, 650)]]);
 });
 
 test('keep: a string shorter than the lowest note is not kept', () => {
@@ -1004,6 +1259,24 @@ test('a pinch that took hold of something cannot also make a string until it ope
   assert.ok(p.live, 'the app took the string away, so the pinch is free again');
 });
 
+test('a hand on a kept string that looks open for one picture makes no second string', () => {
+  const p = player({ keep: true, noise: 0 });
+  p.pull(500);
+  p.open('a', 'b');
+  p.wait(300);
+  p.pinch('a', 'b');
+  const [str] = p.strings.kept;
+  assert.deepEqual([str.heldA, str.heldB], ['a', 'b']);
+  for (const id of ['a', 'b']) {
+    p.hand(id).pinching = false;
+    p.frame();
+    p.pinch(id);
+  }
+  p.wait(300);
+  assert.equal(p.live, null);
+  assert.deepEqual([str.heldA, str.heldB], ['a', 'b']);
+});
+
 test('how far a string can be jogged without a sound depends on the hand that holds it now', () => {
   for (const [size, notes] of [[PALM, 1], [2 * PALM, 0]]) {
     const p = player({ keep: true, noise: 0 });
@@ -1017,7 +1290,7 @@ test('how far a string can be jogged without a sound depends on the hand that ho
     hand.size = size;
     assert.deepEqual(p.pinch('b'), []);
     p.wait(200);
-    assert.equal(of(p.move({ b: [hand.x + 0.4 * PALM, 450] }, 300), 'pluck').length, notes);
+    assert.equal(of(p.move({ b: [hand.x + 0.2 * PALM, 450] }, 300), 'pluck').length, notes);
   }
 });
 
@@ -1055,37 +1328,13 @@ test('a kept violin string sings while both ends are held, and is heard while on
   const p = player({ keep: true, instrument: 'violin' });
   p.pull(500);
   const str = p.live;
-  assert.deepEqual(p.open('a', 'b').map((e) => e.type), ['rest', 'end']);
+  assert.deepEqual(p.open('a', 'b').map((e) => e.type), ['hold', 'rest', 'end']);
   p.wait(300);
   p.pinch('a');
   assert.ok(of(p.move({ a: [250, 450] }, 400), 'pluck').length > 0);
   p.move({ b: [str.b.x, str.b.y] }, 100);
   assert.deepEqual(p.pinch('b').map((e) => e.type), ['hold']);
-  assert.deepEqual(p.open('b').map((e) => e.type), ['rest']);
-});
-
-// ---- buttons ----
-
-test('a pinch that pressed a button is nobody’s string until it opens', () => {
-  const p = player();
-  p.show('a', 500, 450).show('b', 900, 450);
-  p.hand('b').busy = true;
-  p.pinch('a', 'b');
-  assert.deepEqual(p.wait(300), []);
-  p.hand('b').busy = false; // even if the page forgets to say so
-  assert.deepEqual(p.wait(300), []);
-  p.open('b');
-  p.wait(200);
-  assert.equal(p.pinch('b')[0].type, 'start');
-});
-
-test('a busy hand neither plucks nor takes hold', () => {
-  const p = pinned({ noise: 0 });
-  p.move({ a: [420, 480] }, 200);
-  p.hand('a').busy = true;
-  assert.deepEqual(p.pinch('a'), []);
-  assert.equal(p.live.heldA, null);
-  assert.deepEqual([...p.move({ a: [700, 600] }, 200), ...p.move({ a: [700, 300] }, 100)], []);
+  assert.deepEqual(p.open('b').map((e) => e.type), ['hold', 'rest']);
 });
 
 // ---- changing the settings ----
@@ -1102,6 +1351,7 @@ test('a live string takes on new settings where it is', () => {
   const [pluck, ...more] = p.frame();
   assert.deepEqual(more, []);
   assert.equal(pluck.midi, choose({ key: 4, scale: 'major' }).ladder[rungAt(str, 500)]);
+  assert.deepEqual(str.tonic, [0, 7, 14], 'where the new home notes are');
   assert.equal(p.live, str);
   same();
 
@@ -1211,7 +1461,7 @@ test('a line rings down in the time its instrument takes', () => {
 
 test('a line only starts to swing when its pluck sounds', () => {
   const strings = createStrings(), opts = choose({ chords: true });
-  const hand = (id, x) => ({ id, pinch: { x, y: 450 }, tip: { x, y: 450 }, thumb: { x, y: 450 }, pinching: true, gap: 0, size: 100, points: [], coasting: false, busy: false });
+  const hand = (id, x) => ({ id, pinch: { x, y: 450 }, tip: { x, y: 450 }, thumb: { x, y: 450 }, pinching: true, gap: 0, size: 100, points: [], coasting: false });
   strings.update({ hands: [hand('a', 500), hand('b', 900)], now: 1000, stage: STAGE, opts });
   const swinging = () => strings.live.lines.filter((line) => line.amp > 0).length;
   assert.equal(swinging(), 1);
@@ -1253,17 +1503,39 @@ test('when the window changes size, strings keep their place and their note', ()
 });
 
 test('when the window changes size, a string in the hands does not sound', () => {
+  for (const k of [0.8, 1.25]) for (const [rungs, drift] of [[0.95, 9], [0.05, -9]]) {
+    const p = player({ noise: 0 });
+    p.pull(400);
+    const { step, range, count } = p.live;
+    p.move({ b: [p.hand('a').x + range.min + (step + rungs) / count * (range.max - range.min), 450] }, 300);
+    p.wait(300);
+    p.move({ b: [p.hand('b').x + drift, 450] }, 1000); // it floated over the boundary while at rest
+    p.resize(k * STAGE.w, k * STAGE.h);
+    for (const id of ['a', 'b']) { p.hand(id).x *= k; p.hand(id).y *= k; }
+    Object.assign(p.hand('a'), { parting: true, open: 1 }); // and that very moment a hand lets go
+    assert.deepEqual(p.wait(300), []);
+    assert.deepEqual(p.open('a'), []);
+  }
+});
+
+test('when the window changes size, a finger beside the string has not crossed it', () => {
   const p = player({ noise: 0 });
   p.pull(400);
-  const { step, range, count } = p.live;
-  p.move({ b: [p.hand('a').x + range.min + (step + 1.1) / count * (range.max - range.min), 450] }, 300);
+  p.show('c', 700, 0);
+  p.hand('c').y = 400 + 0.45 * PALM; // its fingertip rests just above the string
   p.wait(300);
-  p.move({ b: [p.hand('b').x + 9, 450] }, 1000); // it floated over the boundary while at rest
-  p.resize(0.8 * STAGE.w, 0.8 * STAGE.h);
-  for (const id of ['a', 'b']) { p.hand(id).x *= 0.8; p.hand(id).y *= 0.8; }
-  Object.assign(p.hand('a'), { parting: true, open: 1 }); // and that very moment a hand lets go
+  p.resize(STAGE.w, 0.5 * STAGE.h); // and now the string is above the fingertip
+  for (const id of ['a', 'b']) p.hand(id).y *= 0.5;
   assert.deepEqual(p.wait(300), []);
-  assert.deepEqual(p.open('a'), []);
+});
+
+test('when the window changes size, a string in the hands keeps its ladder', () => {
+  const p = player({ noise: 0, scale: 'major' });
+  p.pull(400);
+  p.resize(0.4 * STAGE.w, 0.4 * STAGE.h);
+  p.change({ scale: 'chromatic' });
+  p.frame();
+  assert.equal(p.live.count, 25);
 });
 
 test('a hidden page has no size: it falls silent, and what was kept is still there when it is back', () => {
@@ -1272,7 +1544,7 @@ test('a hidden page has no size: it falls silent, and what was kept is still the
     p.pull(500);
     const str = p.live, { a, b, step } = str, range = { ...str.range };
     p.resize(0, 0);
-    assert.deepEqual(p.wait(100).map((event) => event.type), instrument === 'violin' ? ['rest', 'end'] : ['end']);
+    assert.deepEqual(p.wait(900).filter((e) => e.type !== 'hold').map((e) => e.type), instrument === 'violin' ? ['rest', 'end'] : ['end']);
     p.resize(STAGE.w, STAGE.h);
     p.open('a', 'b');
     assert.deepEqual([p.strings.kept[0], str.a, str.b, str.step, str.range], [str, a, b, step, range]);
@@ -1281,7 +1553,7 @@ test('a hidden page has no size: it falls silent, and what was kept is still the
   p.show('a', 0, 300).show('b', 0, 600);
   p.pinch('a', 'b');
   p.resize(0, 0);
-  assert.ok(Math.abs(of(p.frame(), 'pluck')[0].pan) <= 1);
+  assert.ok(Math.abs(of(p.wait(900), 'pluck')[0].pan) <= 1);
 });
 
 test('a page that opens hidden makes its first string when it has a size', () => {
@@ -1313,15 +1585,6 @@ test('clear takes everything away, removeLast the string kept last', () => {
   assert.deepEqual(p.strings.clear(p.now), []);
   assert.deepEqual(p.strings.removeLast(p.now), []);
   // With mouse or touch the two hands on the page never open, and must get their string back.
-  assert.equal(p.frame()[0].type, 'start');
-});
-
-test('clear forgets the hands: a new one may go by the name of one that pressed a button', () => {
-  const p = player();
-  p.show('a', 500, 450, { busy: true }).show('b', 900, 450);
-  p.pinch('a', 'b');
-  p.strings.clear(p.now); // that button turned the camera off, and now the page's own hands are here
-  p.hand('a').busy = false;
   assert.equal(p.frame()[0].type, 'start');
 });
 
@@ -1366,13 +1629,14 @@ test('no hands, however wild, can break it', () => {
       if (chance(0.002)) dog.hear(strings.clear(now), now);
       if (chance(0.004)) dog.hear(strings.removeLast(now), now);
 
-      for (const id of ['a', 'b', 'c', 'd']) {
-        const hand = hands.get(id);
+      for (const place of ['a', 'b', 'c', 'd']) {
+        const hand = hands.get(place);
         if (!hand) {
-          if (chance(id < 'c' ? 0.2 : 0.02)) hands.set(id, { x: random() * stage.w, y: random() * stage.h, vx: 0, vy: 0, size: 30 + random() * 200, pinching: chance(0.6), busy: false, coasting: false });
+          const id = chance(0.5) ? place : `${place}${i}`; // the camera may know it again, or give it a new name
+          if (chance(place < 'c' ? 0.2 : 0.02)) hands.set(place, { id, x: random() * stage.w, y: random() * stage.h, vx: 0, vy: 0, size: 30 + random() * 200, pinching: chance(0.6), coasting: false });
           continue;
         }
-        if (chance(0.01)) { hands.delete(id); continue; }
+        if (chance(0.01)) { hands.delete(place); continue; }
         hand.coasting = chance(0.05);
         if (hand.coasting) continue;
         if (chance(0.04 * (1 - calm))) Object.assign(hand, { x: random() * stage.w * 1.4 - 0.2 * stage.w, y: random() * stage.h });
@@ -1384,13 +1648,11 @@ test('no hands, however wild, can break it', () => {
         if (hand.y < 0 || hand.y > stage.h) hand.vy = -hand.vy;
         if (chance(0.06)) hand.pinching = !hand.pinching;
         if (chance(0.06)) hand.loose = !hand.loose;
-        if (!hand.pinching) hand.busy = false;
-        else if (chance(0.01)) hand.busy = true;
         if (chance(0.02) && hands.has('a')) Object.assign(hand, { x: hands.get('a').x, y: hands.get('a').y }); // on the same spot
       }
-      const seen = [...hands].map(([id, hand]) => ({
-        id, pinch: { x: hand.x, y: hand.y }, tip: { x: hand.x, y: hand.y - (hand.pinching ? 0 : 0.4 * hand.size) }, thumb: { x: hand.x, y: hand.y },
-        pinching: hand.pinching, gap: hand.pinching && !hand.loose ? 0 : 1, size: hand.size, points: [], coasting: hand.coasting, busy: hand.busy,
+      const seen = [...hands.values()].map((hand) => ({
+        id: hand.id, pinch: { x: hand.x, y: hand.y }, tip: { x: hand.x, y: hand.y - (hand.pinching ? 0 : 0.4 * hand.size) }, thumb: { x: hand.x, y: hand.y },
+        pinching: hand.pinching, gap: hand.pinching && !hand.loose ? 0 : 1, size: hand.size, points: [], coasting: hand.coasting,
       }));
       const events = strings.update({ hands: seen, now, stage, opts });
       assert.ok(events.length < 250);
@@ -1399,11 +1661,16 @@ test('no hands, however wild, can break it', () => {
       for (let k = Math.floor(random() * 3); k > 0; k--) strings.animate(random() * 0.05);
     }
 
-    // Everybody leaves. Nothing may go on sounding.
-    dog.hear(strings.update({ hands: [], now: now + 33, stage, opts }), now + 33);
+    // Everybody leaves. Nothing may go on sounding, and nobody holds anything any more.
+    for (const end = now + HANG + 66; now < end;) {
+      const events = strings.update({ hands: [], now: now += 33, stage, opts });
+      dog.hear(events, now);
+      dog.look([], stage, opts, events);
+    }
     assert.equal(strings.live, null);
+    assert.ok(strings.kept.every((str) => str.heldA === null && str.heldB === null));
     for (const [id, book] of dog.books) assert.equal(book.sounding, false, `string ${id} of run ${seed}`);
-    dog.hear(strings.clear(now + 66), now + 66);
+    dog.hear(strings.clear(now), now);
     for (const [id, book] of dog.books) assert.equal(book.ended, true, `string ${id} of run ${seed}`);
     strings.animate(0.7);
     assert.deepEqual([strings.kept.length, strings.fading.length], [0, 0]);

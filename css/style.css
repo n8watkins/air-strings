@@ -9,11 +9,16 @@
 @property --finish { syntax: '<color>'; inherits: true; initial-value: #E8A33D; }
 @property --deep { syntax: '<color>'; inherits: true; initial-value: #2B1505; }
 
-:root { color-scheme: light; --band: 68px; transition: --finish .5s, --deep .5s; }
+/* --u is a pixel of the design, which was drawn at 1280 x 720. It grows on big screens, where people also stand further away.
+   High contrast modes may leave the colours alone: there are only two, far apart, and the hands and strings are painted in them. */
+:root {
+  --u: clamp(1px, min(.5px + 100vw / 2560, .5px + 100vh / 1440), 1.6px); --band: calc(68 * var(--u));
+  color-scheme: light; forced-color-adjust: none; transition: --finish .5s, --deep .5s;
+}
 *, ::before, ::after { box-sizing: border-box; min-width: 0; }
-html, body { height: 100%; }
 body {
-  margin: 0; overflow: hidden; background: var(--finish); color: var(--deep);
+  position: fixed; inset: 0; margin: 0; overflow: hidden; background: var(--finish); color: var(--deep);
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; /* a band, the picture, a band */
   font: 500 17px/1.4 Jost, 'Century Gothic', 'Avenir Next', sans-serif;
   -webkit-tap-highlight-color: transparent;
 }
@@ -31,32 +36,32 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; p
 /* ---- the two painted bands ---- */
 .band {
   min-height: var(--band); margin: 0;
-  display: flex; align-items: center; background: var(--finish);
-  padding-inline: max(20px, env(safe-area-inset-left, 0px)) max(20px, env(safe-area-inset-right, 0px));
+  display: flex; align-items: center; background: var(--finish); font-size: calc(17 * var(--u));
+  padding-inline: max(1.2em, env(safe-area-inset-left, 0px)) max(1.2em, env(safe-area-inset-right, 0px));
 }
-header, footer { position: fixed; inset-inline: 0; z-index: 2; }
-header { top: 0; gap: 26px; }
-footer { bottom: 0; }
-form.band { gap: 8px 16px; }
+header, footer { position: relative; z-index: 2; }
+header { gap: 1.5em; }
+footer { grid-row: 3; }
+form.band { flex-wrap: wrap; justify-content: flex-end; gap: 8px .95em; padding-block: 8px; }
 form.band > * { flex: none; }
 [data-scene=camera] .band { box-shadow: 0 0 0 2px var(--deep); }
 
-.logo { font: 400 34px/1 Yesteryear, cursive; white-space: nowrap; padding-bottom: 4px; }
+.logo { font: 400 2em/1 Yesteryear, cursive; white-space: nowrap; padding-bottom: .12em; }
 [data-scene=poster] .logo { display: none; }
 
-#instruments { flex: 1; align-self: stretch; display: flex; justify-content: space-between; overflow-x: auto; scrollbar-width: none; }
-[data-scene=poster] #instruments { max-width: 1040px; margin-inline: auto; }
+#instruments { flex: 1; align-self: stretch; display: flex; justify-content: space-between; font-size: min(1.12em, 2.35vw); }
+[data-scene=poster] #instruments { max-width: 58em; margin-inline: auto; }
 #instruments label { flex: none; position: relative; display: grid; place-items: center; padding-inline: clamp(9px, 1.2vw, 18px); min-height: var(--band); font-weight: 600; cursor: pointer; }
 #instruments input, .pair input { position: absolute; opacity: 0; inset: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
-#instruments input:focus-visible + span { outline: 3px solid var(--deep); outline-offset: 5px; border-radius: 4px; }
 /* The chosen one is underlined by a string tied off with a ball end on each side. */
-#instruments span { position: relative; padding-block: 8px; }
+#instruments span { position: relative; padding-block: .47em; }
 #instruments span::after {
-  content: ''; position: absolute; inset: auto -7px 0; height: 11px; opacity: 0;
+  --ball: calc(5.5 * var(--u)); --ring: transparent 38%, var(--deep) 49% 91%, transparent;
+  content: ''; position: absolute; inset: auto -.42em 0; height: calc(2 * var(--ball)); opacity: 0;
   background:
-    radial-gradient(circle 5.5px at 5.5px 50%, transparent 2.1px, var(--deep) 2.7px 5px, transparent 5.5px),
-    radial-gradient(circle 5.5px at calc(100% - 5.5px) 50%, transparent 2.1px, var(--deep) 2.7px 5px, transparent 5.5px),
-    linear-gradient(var(--deep), var(--deep)) center / calc(100% - 20px) 2.5px no-repeat;
+    radial-gradient(circle var(--ball) at var(--ball) 50%, var(--ring)),
+    radial-gradient(circle var(--ball) at calc(100% - var(--ball)) 50%, var(--ring)),
+    linear-gradient(var(--deep), var(--deep)) center / calc(100% - 3.6 * var(--ball)) calc(2.5 * var(--u)) no-repeat;
 }
 #instruments input:checked + span::after { opacity: 1; animation: twang .5s; }
 #instruments label:hover input:not(:checked) + span::after, #instruments .near input:not(:checked) + span::after { opacity: .4; }
@@ -65,48 +70,80 @@ form.band > * { flex: none; }
 @keyframes wait { from { opacity: .25; } to { opacity: 1; } }
 
 /* ---- controls ---- */
-footer label { display: inline-flex; align-items: center; gap: 9px; white-space: nowrap; }
+footer label { display: inline-flex; align-items: center; gap: .53em; white-space: nowrap; }
+form.band > label { height: calc(2.35em + 4px); } /* as high as .pair with its border */
+.what { flex: none; }
 form.band > .gap { flex: 1; }
+form.band > label:has(#scale) { flex: 100 1 12em; max-width: max-content; } /* the one to give way when room is short */
+#scale { width: 100%; }
 [data-scene=poster] .live { display: none; }
-select, form button, #start { font: inherit; color: inherit; }
-select {
-  appearance: none; height: 44px; border: 2px solid var(--deep); border-radius: 8px; padding: 0 34px 0 13px; font-size: 16px; font-weight: 600; cursor: pointer; text-overflow: ellipsis;
-  background: no-repeat right 12px center / 12px 8px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+select, form button, form input, #start { font: inherit; color: inherit; }
+select { /* iPhones zoom in on one with smaller type than 16px */
+  appearance: none; height: 100%; border: 2px solid var(--deep); border-radius: .5em; padding: 0 2.1em 0 .8em; font-size: max(16px, .94em); font-weight: 600; cursor: pointer; text-overflow: ellipsis;
+  background: no-repeat right .75em center / .75em .5em url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.5 4.5 4.5 4.5-4.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
 }
 option { background: var(--finish); color: var(--deep); }
-.pair { display: flex; border: 2px solid var(--deep); border-radius: 8px; margin: 0; padding: 0; overflow: hidden; }
+.pair { display: flex; border: 2px solid var(--deep); border-radius: .47em; margin: 0; padding: 0; }
 .pair label { position: relative; }
-.pair span { display: grid; place-items: center; height: 40px; padding-inline: 15px; font-weight: 600; white-space: nowrap; }
+.pair span { display: grid; place-items: center; height: 2.35em; padding-inline: .88em; font-weight: 600; white-space: nowrap; }
+/* Rounder than square, so as not to stick out, but less than the border, or paint would show between the two. */
+.pair label:first-of-type span { border-radius: .2em 0 0 .2em; }
+.pair label:last-of-type span { border-radius: 0 .2em .2em 0; }
 .pair input:checked + span { background: var(--deep); color: var(--finish); }
 .pair:has(:focus-visible) { outline: 3px solid var(--deep); outline-offset: 3px; }
-.near:not(#instruments label), .plain:hover:not(:disabled) { text-decoration: underline 2px; text-underline-offset: 5px; }
-.tick { min-height: 44px; font-weight: 600; cursor: pointer; }
-.tick input { appearance: none; width: 24px; height: 24px; margin: 0; border: 2px solid var(--deep); border-radius: 6px; display: grid; place-items: center; cursor: pointer; }
+.tick { font-weight: 600; cursor: pointer; }
+.tick input { appearance: none; width: 1.41em; height: 1.41em; margin: 0; border: 2px solid var(--deep); border-radius: .35em; display: grid; place-items: center; cursor: pointer; }
 .tick input:checked { background: var(--deep); }
-.tick input:checked::after { content: ''; width: 6px; height: 11px; margin-top: -3px; border: solid var(--finish); border-width: 0 3px 3px 0; rotate: 45deg; }
-.plain { background: none; border: 0; padding: 0 4px; min-height: 44px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tick input:checked::after { content: ''; width: .35em; height: .65em; margin-top: -.18em; border: solid var(--finish); border-width: 0 .18em .18em 0; rotate: 45deg; }
+.plain { background: none; border: 0; padding: 0 .24em; min-height: 2.6em; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .plain:disabled { opacity: .45; cursor: default; }
+.pages { display: flex; align-items: center; gap: inherit; } /* these move to a second row together */
 /* The volume control is a string too: its knob is a ball end. */
-#volume { appearance: none; width: clamp(80px, 9vw, 130px); height: 44px; margin: 0; background: linear-gradient(var(--deep), var(--deep)) center / 100% 2.5px no-repeat; cursor: pointer; }
-#volume::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; border: 6px solid var(--deep); border-radius: 50%; background: var(--finish); }
-#volume::-moz-range-thumb { width: 22px; height: 22px; border: 6px solid var(--deep); border-radius: 50%; background: var(--finish); }
-claude-people, claude-comment, claude-share { --claude-color: var(--deep); --claude-background: transparent; --claude-font-family: Jost, sans-serif; --claude-height: 44px; }
+#volume { appearance: none; width: 7em; height: 100%; margin: 0; background: linear-gradient(var(--deep), var(--deep)) center / 100% 2.5px no-repeat; cursor: pointer; }
+#volume::-webkit-slider-thumb { appearance: none; width: 1.3em; height: 1.3em; border: .35em solid var(--deep); border-radius: 50%; background: var(--finish); }
+#volume::-moz-range-thumb { width: 1.3em; height: 1.3em; border: .35em solid var(--deep); border-radius: 50%; background: var(--finish); }
+claude-people, claude-comment, claude-share { --claude-color: var(--deep); --claude-background: transparent; --claude-font-family: Jost, sans-serif; --claude-height: calc(44 * var(--u)); }
 /* These three only exist inside claude.ai. */
-:is(claude-people, claude-comment, claude-share):not(:defined) { display: none; }
+:is(claude-people, claude-comment, claude-share):not(:defined), .pages:not(:has(:defined)) { display: none; }
+/* A hand in the air is over a button, and then pinches it: it looks chosen, and is as soon as the hand lets go.
+   An instrument reached with the Tab key looks the same, because a ring around it would be cut off in a slim band. */
+.near:not(#instruments label), .plain:hover:not(:disabled) { text-decoration: underline 2px; text-underline-offset: .3em; }
+#instruments .held span, .pair .held span, .tick.held, .plain.held, #instruments :focus-visible + span { background: var(--deep); color: var(--finish); }
+#instruments .held span, .tick.held, .plain.held, #instruments :focus-visible + span { border-radius: .3em; box-shadow: .45em 0 var(--deep), -.45em 0 var(--deep); }
+.tick.held input { border-color: var(--finish); }
+.pair:has(.held) label:not(.held) span { background: none; color: inherit; }
 
 /* ---- the poster ---- */
-#poster { position: fixed; touch-action: none; inset: var(--band) 0; display: grid; align-content: space-evenly; justify-items: center; text-align: center; padding-inline: 20px; }
+#poster {
+  container: poster / size; grid-row: 2; display: grid; align-content: space-evenly; justify-items: center; text-align: center; padding-inline: 20px;
+  touch-action: none; -webkit-user-select: none; user-select: none;
+}
 [data-scene=camera] #poster { display: none; }
-/* main.js leaves room under the logo for the string and the hands that hold it. */
-h1 { margin: 0; padding-top: .12em; font: 400 clamp(76px, min(24vw, 29vh), 260px)/.8 Yesteryear, cursive; white-space: nowrap; }
-.invite { display: grid; justify-items: center; gap: 14px; }
+/* As big as the room allows. main.js leaves a space under it for the string and the hands: they hold it out past both ends of
+   the logo, or in a tall window below it, where the logo can be wider. */
+h1 { margin: 0; padding-top: .12em; font: 400 max(56px, min(19vw, clamp(30cqh, 60cqh - 128px, 36cqh)))/.8 Yesteryear, cursive; white-space: nowrap; }
+@media (max-aspect-ratio: 99/100) { h1 { font-size: max(56px, min(24vw, 30cqh)); } }
+.invite { display: grid; justify-items: center; gap: max(14px, 2.4cqh); }
 .invite p { margin: 0; max-width: 31em; text-wrap: balance; }
-.invite p:first-child { font-size: clamp(18px, 1.55vw, 22px); }
-#start { min-height: 56px; padding: 0 30px; border: 0; border-radius: 10px; background: var(--deep); color: var(--finish); font-size: 20px; font-weight: 700; cursor: pointer; }
-#start:hover { filter: brightness(1.5); }
+.invite p:first-child { font-size: max(18px, min(1.55vw, 3.4cqh)); }
+#start { min-height: 2.8em; padding: 0 1.5em; border: 0; border-radius: .5em; background: var(--deep); color: var(--finish); font-size: max(20px, min(1.55vw, 3.4cqh)); font-weight: 700; white-space: nowrap; cursor: pointer; }
+#start:hover { background: color-mix(in srgb, var(--deep), var(--finish) 15%); }
 #start[aria-busy=true] { cursor: progress; }
-#notice { font-size: 16px; min-height: 1.4em; }
+#notice { font-size: max(16px, min(1.25vw, 2.7cqh)); min-height: 2.8em; } /* always two lines, so that nothing jumps when it changes */
 #notice.trouble { font-weight: 700; }
+@container poster (max-height: 440px) {
+  .invite { gap: 9px; }
+  .invite p:first-child { font-size: 16px; line-height: 1.35; }
+  #notice { font-size: 15px; line-height: 1.35; }
+  #start { min-height: 2.5em; font-size: 19px; }
+  .invite:has(.trouble) p:first-child { display: none; } /* only what matters most now */
+}
+@container poster (max-height: 440px) and (max-width: 420px) { .invite p:first-child { max-width: 16em; } } /* clear of the arms */
+@container poster (max-height: 320px) { /* a phone on its side */
+  #notice:not(.trouble) { display: none; }
+  .invite p:first-child { font-size: 15px; }
+  #start { min-height: 2.4em; }
+}
 
 .grip { position: fixed; z-index: 4; left: 0; top: 0; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; border-radius: 50%; }
 .grip:active { cursor: grabbing; }
@@ -114,36 +151,49 @@ h1 { margin: 0; padding-top: .12em; font: 400 clamp(76px, min(24vw, 29vh), 260px
 
 /* ---- coaching while you play: big enough to read from across the room ---- */
 #hint {
-  position: absolute; left: 50%; bottom: calc(100% + 22px); translate: -50% 0; margin: 0; max-width: calc(100% - 32px); width: max-content;
+  position: absolute; left: 50%; bottom: calc(100% + min(22px, 3vh)); translate: -50% 0; margin: 0; max-width: calc(100% - 32px); width: max-content;
   padding: 12px 24px 14px; border-radius: 10px; background: var(--deep); color: var(--finish);
-  font-size: clamp(19px, 2.1vw, 30px); font-weight: 600; line-height: 1.25; text-align: center; text-wrap: balance;
+  font-size: max(19px, min(2.1vw, 3.8vh)); font-weight: 600; line-height: 1.25; text-align: center; text-wrap: balance;
 }
 .noscript { position: fixed; inset: 40% 20px auto; text-align: center; z-index: 5; }
 
 @media (max-width: 1380px) { [data-scene=camera] .volume { display: none; } }
+@media (max-width: 1760px) { [data-scene=camera] form:has(claude-share:defined) .volume { display: none; } } /* their buttons need its room */
 @media (max-width: 1180px) {
   .logo { display: none; }
-  form.band { padding-block: 8px; flex-wrap: wrap; justify-content: center; }
+  form.band { justify-content: center; column-gap: 10px; font-size: 16px; }
   form.band > .gap { display: none; }
 }
 @media (max-width: 720px) {
   :root { --band: 58px; }
   .band { padding-inline: 14px; }
-  #instruments { gap: 4px; scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent); padding-inline-end: 28px; }
-  #instruments label { scroll-snap-align: center; }
-  #instruments label { font-size: 16px; }
+  #instruments label { padding-inline: 6px; }
   .volume { display: none !important; } /* these screens come with volume buttons */
-  #scale { width: 100%; }
+}
+@media (max-width: 600px) and (min-height: 401px), (max-width: 540px) { /* a phone: two rows, so that nobody has to find out that there are more */
+  #instruments { display: grid; grid-template-columns: repeat(4, auto); padding-block: 3px; font-size: min(17px, 3.95vw); }
+  #instruments label { min-height: 38px; padding: 0; white-space: nowrap; }
 }
 @media (max-width: 560px) {
-  form.band > label:has(#scale) { flex: 1 1 200px; min-width: 200px; }
-  #poster { bottom: 112px; }
+  footer label { gap: .35em; }
+  select { padding: 0 1.75em 0 .6em; background-position: right .55em center; }
   #full { display: none; }
 }
 @media (max-height: 560px) {
   :root { --band: 56px; }
-  .invite { gap: 8px; }
-  h1 { font-size: 22vh; }
-  #notice:not(.trouble), .volume { display: none !important; }
+  .volume { display: none !important; }
+}
+@media (max-height: 400px) {
+  :root { --band: 48px; }
+  form.band { padding-block: 4px; row-gap: 3px; font-size: 15px; }
+}
+@media (max-height: 400px) and (min-width: 740px) { /* a phone on its side: one row leaves more of the picture */
+  [data-scene=camera] .what { position: absolute; clip-path: inset(50%); }
+  [data-scene=camera] form > label:has(#scale) { flex-basis: 9em; }
+}
+@media (max-width: 370px) {
+  form.band { font-size: 15px; }
+  form.band > label:has(#scale) { flex-basis: 9em; }
+  .pair span { padding-inline: .7em; }
 }
 @media (prefers-reduced-motion: reduce) { :root { transition: none; } #instruments span::after { animation: none !important; } }

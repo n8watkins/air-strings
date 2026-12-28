@@ -136,7 +136,7 @@ function meet(sight, now, n) {
     v: [0, 0], ahead: [0, 0], reach: 0,
     point: [0, 1].map((i) => (sight.at[2 * THUMB + i] + sight.at[2 * INDEX + i]) / 2),
     noise: new Float64Array(21).fill(0.015), sightings: 1, seen: now, moved: now, lost: 0, crowded: false, covers: 0,
-    pinching: false, doubt: 0, together: now, tight: 1, hand: null,
+    pinching: false, doubt: 0, together: now, tight: 1,
   };
 }
 
@@ -250,8 +250,7 @@ function present(track, view, aspect) {
   const points = Array.from({ length: 21 }, (_, k) => toStage(view, track.at[2 * k] / aspect, track.at[2 * k + 1]));
   const thumb = points[THUMB], tip = points[INDEX];
   const size = track.size * view.vh * Math.max(view.w / view.vw, view.h / view.vh);
-  const busy = !!track.hand?.busy && track.pinching;
-  track.hand = {
+  return {
     id: track.id,
     pinch: toStage(view, track.point[0] / aspect, track.point[1]),
     tip, thumb,
@@ -259,7 +258,5 @@ function present(track, view, aspect) {
     gap: Math.min(1, Math.max(0, (Math.hypot(tip.x - thumb.x, tip.y - thumb.y) / size - 0.15) / 0.45)),
     size, points,
     coasting: track.lost > 0,
-    busy,
   };
-  return track.hand;
 }

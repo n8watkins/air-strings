@@ -35,11 +35,11 @@ const MIX = {
       { type: 'peaking', frequency: 2900, Q: 0.9, gain: -6 }],
   },
   bass: {
-    level: 0.847, lean: 3, room: 0.08, dark: 900, bright: 5000, decay: 0.8, next: 0.028, drive: 2.5,
+    level: 1, lean: 3, room: 0.08, dark: 900, bright: 5000, decay: 0.8, next: 0.028, drive: 2.5,
     eq: [{ type: 'highpass', frequency: 35 }, { type: 'lowshelf', frequency: 130, gain: -8 }, { type: 'highshelf', frequency: 330, gain: 12 }],
   },
   harp: {
-    level: 1.17, room: 0.32, dark: 1600, bright: 15000, decay: 0.5, next: 1, rings: true,
+    level: 1.25, lean: 1.5, room: 0.32, dark: 1600, bright: 15000, decay: 0.5, next: 1, rings: true,
     eq: [{ type: 'highpass', frequency: 90 }],
   },
   violin: {
@@ -50,7 +50,7 @@ const MIX = {
     level: 1.31, room: 0.28, dark: 1800, bright: 16000, decay: 0.4, next: 1, rings: true,
     eq: [{ type: 'highpass', frequency: 130 }, { type: 'highshelf', frequency: 2000, gain: 5 }],
   },
-  choir: { level: 0.187, room: 0.72, decay: 0.4, next: 0.08, fall: 0.11, eq: [{ type: 'highpass', frequency: 90 }] },
+  choir: { level: 0.175, room: 0.72, decay: 0.4, next: 0.08, fall: 0.11, eq: [{ type: 'highpass', frequency: 90 }] },
   synth: { level: 0.216, room: 0.26, echo: 0.3, decay: 0.3, next: 0.03, fall: 0.06, eq: [{ type: 'highpass', frequency: 45 }] },
 };
 
@@ -72,6 +72,19 @@ const cents = (midi) => (midi - 69) * 100; // for the oscillators, which are all
 
 /** How much of its size a note keeps on an instrument whose high notes are held back. */
 const weigh = (id, midi) => 10 ** ((MIX[id].lean ?? 0) * (60 - midi) / 240);
+
+/** For what takes a moment to work out: it is done the first time somebody asks, and kept. */
+function once(make) {
+  let made = null;
+  return () => (made ??= make());
+}
+
+/** Samples as something that can be played, one array for each channel. */
+function tape(rate, channels) {
+  const buffer = new AudioBuffer({ numberOfChannels: channels.length, length: channels[0].length, sampleRate: rate });
+  channels.forEach((samples, i) => buffer.copyToChannel(samples, i));
+  return buffer;
+}
 
 /** Connects nodes in a row. */
 const chain = (...nodes) => { nodes.reduce((from, to) => from.connect(to)); };
@@ -215,13 +228,18 @@ export function roomEcho(seed) {
 // The mixing desk
 
 /** Two rooms out of hundreds, one for each ear: they begin softly, and no semitone rings much louder or softer in them than the others. */
-const ROOMS = [350, 669];
+const rooms = once(() => [350, 669].map(roomEcho));
 
 /** The same echo for speakers that run at another rate: with more samples per second, each has to count for less. */
-const resample = (samples, rate) => (rate === RATE ? samples : Float32Array.from({ length: Math.floor((samples.length - 1) * rate / RATE) }, (_, i) => {
-  const at = i * RATE / rate, k = Math.floor(at);
-  return blend(samples[k], samples[k + 1], at - k) * RATE / rate;
-}));
+function resample(samples, rate) {
+  if (rate === RATE) return samples;
+  const out = new Float32Array(Math.floor((samples.length - 1) * rate / RATE));
+  for (let i = 0; i < out.length; i++) {
+    const at = i * RATE / rate, k = Math.floor(at);
+    out[i] = blend(samples[k], samples[k + 1], at - k) * RATE / rate;
+  }
+  return out;
+}
 
 const PROBE = 1e-3; // a steady level sent through the compressor to read its gain
 const REACH = 8; // how far over full scale the limiter still bends the wave instead of cutting it
@@ -238,9 +256,7 @@ function createDesk(ctx) {
   const mix = new GainNode(ctx), volume = new GainNode(ctx, { gain: 0 }), analyser = new AnalyserNode(ctx, { fftSize: 2048 });
 
   const room = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 240 }); // a rumbling room is a muddy one
-  const ears = ROOMS.map((seed) => resample(roomEcho(seed), ctx.sampleRate));
-  const hall = new AudioBuffer({ numberOfChannels: 2, length: ears[0].length, sampleRate: ctx.sampleRate });
-  ears.forEach((samples, side) => hall.copyToChannel(samples, side));
+  const hall = tape(ctx.sampleRate, rooms().map((samples) => resample(samples, ctx.sampleRate)));
   chain(room, new ConvolverNode(ctx, { buffer: hall, disableNormalization: true }), mix);
 
   // An echo that swings from left to right and gets duller every time.
@@ -299,6 +315,24 @@ const VOWELS = [
   { at: [780, 1180, 2850, 3600, 4700], db: [0, -5, -18, -25, -42], wide: [80, 90, 120, 150, 200] }, // ah
 ];
 
+/** What singers sing with: the way a voice wanders, 20 s of it at 8 kHz, and a second of breath for each ear. */
+const lungs = once(() => {
+  const random = dice(11);
+  // Vibrato that never quite repeats itself, over a slow drift. It is made of whole turns, so it can go round.
+  const slow = () => {
+    const parts = Array.from({ length: 6 }, () => ({ turns: 2 + Math.floor(random() * 16), phase: random() * 2 * Math.PI }));
+    return (x) => parts.reduce((sum, { turns, phase }) => sum + Math.sin(turns * x + phase), 0) / 2.4;
+  };
+  const drift = slow(), hurry = slow(), depth = slow(), steps = 2000;
+  const points = Array.from({ length: steps + 1 }, (_, i) => {
+    const x = 2 * Math.PI * i / steps;
+    return (1 + 0.25 * depth(x)) * Math.sin(108 * x + 1.6 * hurry(x)) + 0.25 * drift(x);
+  });
+  const sway = new Float32Array(160000), each = sway.length / steps;
+  for (let i = 0; i < sway.length; i++) sway[i] = blend(points[Math.floor(i / each)], points[Math.floor(i / each) + 1], i / each % 1);
+  return { sway, breath: [0, 1].map(() => Float32Array.from({ length: RATE }, () => random() * 2 - 1)) };
+});
+
 /** The five resonances of a mouth that is as open as the string is wide, on somebody who sings this note. */
 export function mouth(width, midi) {
   const x = clamp(width) * (VOWELS.length - 1), i = Math.min(VOWELS.length - 2, Math.floor(x)), t = x - i;
@@ -313,7 +347,10 @@ export function mouth(width, midi) {
   });
 }
 
-/** How loud a note gets in such a mouth. Harmonics hit a resonance or miss it: without evening that out some notes would shout. */
+/**
+ * How loud a note gets in such a mouth. Harmonics hit a resonance or miss it: without evening that out some notes would shout.
+ * And the higher a note, the fewer of them there are for the ear to add up: above D4 it needs a little more to seem as loud.
+ */
 export function carry(resonances, midi) {
   let power = 0;
   for (let n = 1; n <= 40; n++) {
@@ -326,7 +363,7 @@ export function carry(resonances, midi) {
     });
     power += (re * re + im * im) / n ** (2 * TILT) * (1 + 1.5 / (1 + (1700 / f) ** 2)); // ears favour the higher ones
   }
-  return Math.sqrt(power);
+  return Math.sqrt(power) * 10 ** (-Math.max(0, midi - 62) / 100);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -365,11 +402,13 @@ export function createSound({ context = null } = {}) {
     const samples = buffer.getChannelData(0), takes = locate(samples, RATE, notes);
     for (const { loop } of takes) if (loop) closeLoop(samples, RATE, loop);
     recordings[id] = { buffer, gain, takes };
+    rooms(); // now, so that the first click doesn't have to wait for them
   }
 
   async function load(id) {
     const instrument = INSTRUMENTS.find((one) => one.id === id);
     if (!instrument) throw new Error(`There is no instrument called ${id}.`);
+    if (id === 'choir') lungs(); // now, so that the first note doesn't have to wait for them
     if (isMade(id)) return;
     if (!loads.has(id)) {
       loads.set(id, record(id).catch((cause) => {
@@ -392,6 +431,9 @@ export function createSound({ context = null } = {}) {
     }
     return frame;
   }
+
+  /** A time that is not over yet. The speakers don't wait while the page puts a voice together, and what is asked for too late begins at once. */
+  const ahead = (time) => Math.max(time, ctx.currentTime);
 
   // ---- voices ----
 
@@ -535,26 +577,9 @@ export function createSound({ context = null } = {}) {
   /** What all singers share: the sound of their vocal cords, how a voice wanders, breath, and the open mouths of short notes. */
   function voices() {
     if (chest) return chest;
-    const random = dice(11), imag = Float32Array.from({ length: 80 }, (_, n) => (n ? n ** -TILT : 0));
+    const imag = Float32Array.from({ length: 80 }, (_, n) => (n ? n ** -TILT : 0)), { sway, breath } = lungs();
     const cords = new PeriodicWave(ctx, { imag, disableNormalization: true });
-
-    // 20 s of vibrato that never quite repeats itself, over a slow drift. It is made of whole turns, so it can go round.
-    const slow = () => {
-      const parts = Array.from({ length: 6 }, () => ({ turns: 2 + Math.floor(random() * 16), phase: random() * 2 * Math.PI }));
-      return (x) => parts.reduce((sum, { turns, phase }) => sum + Math.sin(turns * x + phase), 0) / 2.4;
-    };
-    const drift = slow(), hurry = slow(), depth = slow(), steps = 2000;
-    const points = Array.from({ length: steps + 1 }, (_, i) => {
-      const x = 2 * Math.PI * i / steps;
-      return (1 + 0.25 * depth(x)) * Math.sin(108 * x + 1.6 * hurry(x)) + 0.25 * drift(x);
-    });
-    const sway = new AudioBuffer({ length: 160000, sampleRate: 8000 }), out = sway.getChannelData(0), each = out.length / steps;
-    for (let i = 0; i < out.length; i++) out[i] = blend(points[Math.floor(i / each)], points[Math.floor(i / each) + 1], i / each % 1);
-
-    const breath = new AudioBuffer({ numberOfChannels: 2, length: ctx.sampleRate, sampleRate: ctx.sampleRate });
-    for (const side of [0, 1]) breath.copyToChannel(Float32Array.from({ length: breath.length }, () => random() * 2 - 1), side);
-
-    chest = { cords, sway, breath, mouths: new Map() };
+    chest = { cords, sway: tape(8000, [sway]), breath: tape(RATE, breath), mouths: new Map() };
     return chest;
   }
 
@@ -594,7 +619,7 @@ export function createSound({ context = null } = {}) {
     amp.gain.setTargetAtTime(size * (1 + jitter(0.15)), from + lag, rise);
     chain(wander, depth, voice.detune);
     chain(voice, amp, new StereoPannerNode(ctx, { pan: place }), to);
-    voice.start(from + Math.random() / hz(midi)); // or they would all begin in step, as one loud voice
+    voice.start(ahead(from) + Math.random() / hz(midi)); // or they would all begin in step, as one loud voice
     wander.start(from, 20 * Math.random());
     out.add(voice);
     out.add(wander);
@@ -639,7 +664,7 @@ export function createSound({ context = null } = {}) {
           for (const sing of lines[i].singers) sing(midi, now);
         }
       });
-      return blend(0.75, 1, width);
+      return blend(0.8, 1, width);
     };
   }
 
@@ -675,7 +700,7 @@ export function createSound({ context = null } = {}) {
       const wave = new OscillatorNode(ctx, { type, frequency, detune: cents(midi) + off });
       for (const pitch of follow) pitch.connect(wave.detune);
       chain(wave, new GainNode(ctx, { gain }), into);
-      wave.start(from + Math.random() / hz(midi)); // or they would all begin with the same edge
+      wave.start(ahead(from) + Math.random() / hz(midi)); // or they would all begin with the same edge
       out.add(wave);
     };
     for (let i = 0; i < count; i++) {
@@ -724,7 +749,7 @@ export function createSound({ context = null } = {}) {
 
   /** The synth's pluck: its filter snaps shut. */
   function blip(note, { velocity, width }) {
-    const { midi, from, out } = note, swell = new GainNode(ctx, { gain: 0 });
+    const { midi, out } = note, from = ahead(note.from), swell = new GainNode(ctx, { gain: 0 });
     const open = cutoff(blend(width, 1, 0.5)) * (0.5 + 0.8 * velocity), { input, cuts } = steep(open, swell);
     for (const cut of cuts) cut.setTargetAtTime(Math.max(300, 1.2 * hz(midi)), from, 0.09);
     swell.gain.setTargetAtTime(1.25 * note.size, from, 0.002);
@@ -847,5 +872,7 @@ export function createSound({ context = null } = {}) {
     level: () => Math.min(1, 4 * Math.sqrt(look().reduce((sum, x) => sum + x * x, 0) / scope.length)),
     /** Fills an array with the latest stretch of the wave, whatever the volume. */
     wave(out) { out.set(look().subarray(Math.max(0, scope.length - out.length))); },
+    /** How many samples of it make a second: whatever the speakers run at. */
+    rate: () => ctx?.sampleRate ?? RATE,
   };
 }
