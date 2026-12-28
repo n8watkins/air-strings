@@ -2,6 +2,8 @@
 
 Pinch the air with both hands, pull them apart, and a string stretches between them. The wider you pull, the higher it plays.
 
+**Play it here: <https://n8watkins.github.io/air-strings/>**
+
 It runs in a web browser with an ordinary webcam. Your video never leaves your device: the hand tracking runs on your own computer, and nothing is recorded or sent anywhere.
 
 ## How to play
@@ -35,7 +37,7 @@ python3 -m http.server 8000
 
 and open <http://localhost:8000>. On Windows, type `py` instead of `python3`. (A double click on `index.html` won't do: browsers don't let a page load its parts straight from a folder.)
 
-To put it online for free, turn on GitHub Pages for this repository: **Settings → Pages → Deploy from a branch → main → Save**. On a free GitHub account the repository has to be public for that.
+The link at the top is GitHub Pages, and it updates itself with every push to `main`. To put your own copy online for free, turn on Pages in your repository: **Settings → Pages → Deploy from a branch → main → Save**. On a free GitHub account the repository has to be public for that.
 
 ## How it is made
 
